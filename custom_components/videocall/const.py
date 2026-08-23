@@ -21,12 +21,23 @@ OPT_ALLOW_DROP_IN = "allow_drop_in"      # DEFAULT drop-in policy (devices w/o c
 # the card's "Drop-in here" control) — deliberately NOT an integration option.
 OPT_ANSWER_DASHBOARD = "answer_dashboard"  # deep-link base path for mobile answer
 OPT_PERSON_NOTIFY_MAP = "person_notify_map"  # JSON: {"person.x": ["notify.mobile_app_y"]}
+OPT_VIDEO_CODEC = "video_codec"
+OPT_VIDEO_WIDTH = "video_width"
+OPT_VIDEO_HEIGHT = "video_height"
+OPT_VIDEO_BITRATE = "video_bitrate"
+OPT_MIRROR_LOCAL = "mirror_local"
 
 DEFAULT_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"}]'
 DEFAULT_TURN_STUN = False
 DEFAULT_RING_TIMEOUT = 30
 DEFAULT_ALLOW_DROP_IN = True
 DEFAULT_ANSWER_DASHBOARD = "/lovelace"
+DEFAULT_VIDEO_CODEC = "H264"
+DEFAULT_VIDEO_WIDTH = 2560
+DEFAULT_VIDEO_HEIGHT = 1600
+DEFAULT_VIDEO_BITRATE = 8_000_000
+DEFAULT_MIRROR_LOCAL = True
+VIDEO_CODECS = ("auto", "H264", "VP8", "VP9", "AV1")
 
 # --- websocket API (SPEC.md §5) ----------------------------------------------
 WS_REGISTER = "videocall/register"

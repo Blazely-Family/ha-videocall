@@ -19,19 +19,29 @@ from .const import (
     DEFAULT_ALLOW_DROP_IN,
     DEFAULT_ANSWER_DASHBOARD,
     DEFAULT_ICE_SERVERS,
+    DEFAULT_MIRROR_LOCAL,
     DEFAULT_RING_TIMEOUT,
     DEFAULT_TURN_STUN,
+    DEFAULT_VIDEO_BITRATE,
+    DEFAULT_VIDEO_CODEC,
+    DEFAULT_VIDEO_HEIGHT,
+    DEFAULT_VIDEO_WIDTH,
     DOMAIN,
     ENDED_CALL_LOG_SIZE,
     OPT_ALLOW_DROP_IN,
     OPT_ANSWER_DASHBOARD,
     OPT_ICE_SERVERS,
+    OPT_MIRROR_LOCAL,
     OPT_RING_TIMEOUT,
     OPT_TURN_CREDENTIAL,
     OPT_TURN_HOST,
     OPT_TURN_LAN_HOST,
     OPT_TURN_STUN,
     OPT_TURN_USERNAME,
+    OPT_VIDEO_BITRATE,
+    OPT_VIDEO_CODEC,
+    OPT_VIDEO_HEIGHT,
+    OPT_VIDEO_WIDTH,
 )
 from .frontend import async_register_frontend
 from .mobile import MobileRinger
@@ -135,6 +145,26 @@ class VideocallData:
     @property
     def allow_drop_in(self) -> bool:
         return bool(self.entry.options.get(OPT_ALLOW_DROP_IN, DEFAULT_ALLOW_DROP_IN))
+
+    @property
+    def video_defaults(self) -> dict:
+        opts = self.entry.options
+        return {
+            "codec": opts.get(OPT_VIDEO_CODEC, DEFAULT_VIDEO_CODEC),
+            "width": int(opts.get(OPT_VIDEO_WIDTH, DEFAULT_VIDEO_WIDTH)),
+            "height": int(opts.get(OPT_VIDEO_HEIGHT, DEFAULT_VIDEO_HEIGHT)),
+            "bitrate": int(opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE)),
+        }
+
+    @property
+    def mirror_local(self) -> bool:
+        return bool(self.entry.options.get(OPT_MIRROR_LOCAL, DEFAULT_MIRROR_LOCAL))
+
+    def resolve_video_profile(self, overrides: dict | None) -> dict:
+        profile = self.video_defaults
+        if overrides:
+            profile.update(overrides)
+        return profile
 
     def drop_in_allowed(self, target: Endpoint, caller: Endpoint) -> bool:
         """Per-endpoint drop-in consent (SPEC §5.4a) — DEVICE-OWNED.

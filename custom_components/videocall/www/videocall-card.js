@@ -32,7 +32,7 @@
   } catch {}
 
   if (window.__VCALL_VENDOR__) return; // idempotent under double resource load
-  const VERSION = "0.13.0";
+  const VERSION = "0.14.0";
   window.__VCALL_VENDOR__ = { version: VERSION };
 
   const LS_CLIENT_ID = "vcall:client_id";
@@ -49,6 +49,65 @@
   const MEDIA_STALL_MS = 30000;
 
   const noop = () => {};
+  const VIDEO_CODECS = ["auto", "H264", "VP8", "VP9", "AV1"];
+  const BUILTIN_VIDEO_DEFAULTS = Object.freeze({
+    codec: "H264", width: 2560, height: 1600, bitrate: 8_000_000,
+  });
+
+  const normalizeVideoProfile = (profile, defaults = BUILTIN_VIDEO_DEFAULTS) => {
+    const merged = { ...BUILTIN_VIDEO_DEFAULTS, ...defaults, ...(profile || {}) };
+    return {
+      codec: VIDEO_CODECS.includes(merged.codec) ? merged.codec : BUILTIN_VIDEO_DEFAULTS.codec,
+      width: Math.max(160, Math.min(7680, Number(merged.width) || BUILTIN_VIDEO_DEFAULTS.width)),
+      height: Math.max(120, Math.min(4320, Number(merged.height) || BUILTIN_VIDEO_DEFAULTS.height)),
+      bitrate: Math.max(100_000, Math.min(100_000_000, Number(merged.bitrate) || BUILTIN_VIDEO_DEFAULTS.bitrate)),
+    };
+  };
+
+  const videoOverridesFromConfig = (config) => {
+    const out = {};
+    if (VIDEO_CODECS.includes(config?.video_codec)) out.codec = config.video_codec;
+    for (const [key, configKey] of [
+      ["width", "video_width"], ["height", "video_height"], ["bitrate", "video_bitrate"],
+    ]) {
+      const value = Number(config?.[configKey]);
+      if (Number.isFinite(value) && value > 0) out[key] = value;
+    }
+    return out;
+  };
+
+  const filterVideoCodecSdp = (sdp, codec) => {
+    if (!sdp || codec === "auto") return sdp;
+    const lines = sdp.split("\r\n");
+    const codecPayloads = new Set();
+    for (const line of lines) {
+      const match = line.match(new RegExp(`^a=rtpmap:(\\d+) ${codec}/90000`, "i"));
+      if (match) codecPayloads.add(match[1]);
+    }
+    if (!codecPayloads.size) throw new Error(`${codec} is unavailable`);
+
+    const videoPayloads = new Set(codecPayloads);
+    for (const line of lines) {
+      const match = line.match(/^a=fmtp:(\d+) apt=(\d+)/);
+      if (match && codecPayloads.has(match[2])) videoPayloads.add(match[1]);
+    }
+
+    const videoLineIndex = lines.findIndex((line) => line.startsWith("m=video "));
+    if (videoLineIndex < 0) throw new Error("Video media section is unavailable");
+    const videoFields = lines[videoLineIndex].split(" ");
+    lines[videoLineIndex] = [
+      ...videoFields.slice(0, 3),
+      ...videoFields.slice(3).filter((pt) => videoPayloads.has(pt)),
+    ].join(" ");
+
+    let inVideo = false;
+    return lines.filter((line) => {
+      if (line.startsWith("m=")) inVideo = line.startsWith("m=video ");
+      if (!inVideo) return true;
+      const payload = line.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)/);
+      return !payload || videoPayloads.has(payload[1]);
+    }).join("\r\n");
+  };
 
   // cross-origin-safe top window (pattern from webrtc-babycam)
   const topWindow = (() => {
@@ -283,12 +342,14 @@
   // states: ringing_in | ringing_out | connecting | active | ended
   // ==========================================================================
   class CallSession {
-    constructor(core, { callId, role, media, peer }) {
+    constructor(core, { callId, role, media, peer, videoProfile, mirrorLocal }) {
       this.core = core;             // VideoCallCore (send/sig access)
       this.callId = callId;
       this.role = role;             // 'caller' | 'callee'
       this.media = media;           // 'video' | 'audio'
       this.peer = peer || null;     // EndpointInfo (may arrive later for caller)
+      this.videoProfile = core.resolveVideoProfile(videoProfile);
+      this.mirrorLocal = mirrorLocal ?? core.mirrorLocal;
       this.state = role === "caller" ? "ringing_out" : "ringing_in";
       this.endReason = null;
 
@@ -331,7 +392,8 @@
       const constraints = {
         audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true },
                  autoGainControl: { ideal: true }, channelCount: { ideal: 1 } },
-        video: wantVideo ? { width: { ideal: 2560 }, height: { ideal: 1600 },
+        video: wantVideo ? { width: { ideal: this.videoProfile.width },
+                             height: { ideal: this.videoProfile.height },
                              frameRate: { ideal: 30 }, facingMode: { ideal: "user" } } : false,
       };
       const gum = (c) => {
@@ -413,11 +475,13 @@
       const videoTransceiver = pc.getTransceivers().find(
         (t) => t.sender.track?.kind === "video",
       );
-      if (videoTransceiver?.setCodecPreferences) {
+      if (videoTransceiver?.setCodecPreferences && this.videoProfile.codec !== "auto") {
         const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
-        const h264 = codecs.filter((c) => c.mimeType.toLowerCase() === "video/h264");
-        if (h264.length) {
-          videoTransceiver.setCodecPreferences(h264);
+        const preferred = codecs.filter(
+          (c) => c.mimeType.toLowerCase() === `video/${this.videoProfile.codec}`.toLowerCase(),
+        );
+        if (preferred.length) {
+          videoTransceiver.setCodecPreferences(preferred);
         }
       }
       if (this.media === "audio") {
@@ -431,7 +495,7 @@
       if (!sender) return;
       const parameters = sender.getParameters();
       for (const encoding of parameters.encodings || []) {
-        encoding.maxBitrate = 8_000_000;
+        encoding.maxBitrate = this.videoProfile.bitrate;
         encoding.maxFramerate = 30;
       }
       parameters.degradationPreference = "maintain-resolution";
@@ -459,43 +523,17 @@
     // ---- signaling handlers (driven by VideoCallCore) --------------------
 
     /** caller: server said an endpoint accepted → gUM, offer (SPEC §5.4 step 4) */
-    async onAccepted(peerInfo) {
+    async onAccepted(peerInfo, videoProfile) {
       if (this.state !== "ringing_out") return;
       this.peer = peerInfo;
+      if (videoProfile) this.videoProfile = this.core.resolveVideoProfile(videoProfile);
       this._setState("connecting");
       try {
         await this._getMedia();
         const pc = this._createPc();
         const offer = await pc.createOffer();
-        const lines = offer.sdp.split("\r\n");
-        const h264Payloads = new Set();
-        for (const line of lines) {
-          const match = line.match(/^a=rtpmap:(\d+) H264\/90000/i);
-          if (match) h264Payloads.add(match[1]);
-        }
-        if (!h264Payloads.size) throw new Error("H264 is unavailable");
-
-        const videoPayloads = new Set(h264Payloads);
-        for (const line of lines) {
-          const match = line.match(/^a=fmtp:(\d+) apt=(\d+)/);
-          if (match && h264Payloads.has(match[2])) videoPayloads.add(match[1]);
-        }
-
-        const videoLineIndex = lines.findIndex((line) => line.startsWith("m=video "));
-        const videoFields = lines[videoLineIndex].split(" ");
-        lines[videoLineIndex] = [
-          ...videoFields.slice(0, 3),
-          ...videoFields.slice(3).filter((pt) => videoPayloads.has(pt)),
-        ].join(" ");
-
-        let inVideo = false;
-        const h264Sdp = lines.filter((line) => {
-          if (line.startsWith("m=")) inVideo = line.startsWith("m=video ");
-          if (!inVideo) return true;
-          const payload = line.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)/);
-          return !payload || videoPayloads.has(payload[1]);
-        }).join("\r\n");
-        await pc.setLocalDescription({ type: offer.type, sdp: h264Sdp }); // trickle: send immediately, no gather wait
+        const selectedSdp = filterVideoCodecSdp(offer.sdp, this.videoProfile.codec);
+        await pc.setLocalDescription({ type: offer.type, sdp: selectedSdp }); // trickle: send immediately, no gather wait
         await this._tuneVideoSender();
         await this.core._send("videocall/offer", {
           call_id: this.callId, client_id: this.core.clientId, sdp: pc.localDescription.sdp,
@@ -515,6 +553,7 @@
           call_id: this.callId, client_id: this.core.clientId,
         });
         this.peer = res?.caller || this.peer;
+        if (res?.video_profile) this.videoProfile = this.core.resolveVideoProfile(res.video_profile);
         if (res?.media && res.media !== this.media) {
           this.media = res.media;
           this.camEnabled = this.media === "video";
@@ -669,6 +708,8 @@
       this.options = {};
       this.iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
       this.ringTimeout = 30;
+      this.videoDefaults = { ...BUILTIN_VIDEO_DEFAULTS };
+      this.mirrorLocal = true;
       this.rosterCache = { endpoints: [], areas: [], persons: [] };
       this.session = null;             // the single CallSession (or null)
       this.events = new EventTarget();
@@ -699,6 +740,9 @@
       return () => this.events.removeEventListener(type, h);
     }
     _emit(type, detail) { this.events.dispatchEvent(new CustomEvent(type, { detail })); }
+    resolveVideoProfile(overrides) {
+      return normalizeVideoProfile(overrides, this.videoDefaults);
+    }
 
     async _boot() {
       try {
@@ -776,6 +820,8 @@
       if (cfg) {
         if (Array.isArray(cfg.ice_servers) && cfg.ice_servers.length) this.iceServers = cfg.ice_servers;
         if (cfg.ring_timeout) this.ringTimeout = cfg.ring_timeout;
+        if (cfg.video_defaults) this.videoDefaults = normalizeVideoProfile(cfg.video_defaults);
+        if (typeof cfg.mirror_local === "boolean") this.mirrorLocal = cfg.mirror_local;
         this.options = { ...this.options, allow_drop_in: cfg.allow_drop_in !== false };
       }
       this._emit("roster", r);
@@ -796,6 +842,7 @@
           }
           this.session = new CallSession(this, {
             callId: evt.call_id, role: "callee", media: evt.media, peer: evt.caller,
+            videoProfile: evt.video_profile,
           });
           this._emit("session", this.session);
           if (evt.drop_in && uaKind() !== "companion-ios") {
@@ -815,7 +862,7 @@
           if (s && s.callId === evt.call_id) s.onRemoteEnd(evt.reason || "ring_cancel");
           break;
         case "accepted":
-          if (s && s.callId === evt.call_id) s.onAccepted(evt.peer);
+          if (s && s.callId === evt.call_id) s.onAccepted(evt.peer, evt.video_profile);
           break;
         case "offer":
           if (s && s.callId === evt.call_id) s.onOffer(evt.sdp);
@@ -837,12 +884,18 @@
     /** Place a call. target: {type:'endpoint'|'area'|'person'|'mobile'|'all', id}
      *  dropIn: auto-answer on the target (browsers only; phones still ring).
      *  label: human-readable target name for the outgoing-call UI. */
-    async invite(target, media = "video", dropIn = false, label = "", _redial = false) {
+    async invite(
+      target, media = "video", dropIn = false, label = "",
+      videoOverrides = null, mirrorLocal = null, _redial = false,
+    ) {
       if (this.session && this.session.state !== "ended") throw new Error("already in a call");
       if (!_redial) this._redialUsed = false; // user-initiated call resets the budget
-      this._lastInvite = { target, media, dropIn, label };
+      const videoProfile = this.resolveVideoProfile(videoOverrides);
+      this._lastInvite = { target, media, dropIn, label, videoOverrides, mirrorLocal };
       const callId = uuid();
-      this.session = new CallSession(this, { callId, role: "caller", media });
+      this.session = new CallSession(this, {
+        callId, role: "caller", media, videoProfile, mirrorLocal,
+      });
       this.session.targetLabel = label;
       this._emit("session", this.session);
       // call UI is ALWAYS the floating overlay, never constrained to a card
@@ -850,17 +903,24 @@
       const payload = {
         call_id: callId, caller_client_id: this.clientId, target, media,
         drop_in: !!dropIn,
+        video_profile: videoOverrides || {},
       };
       try {
         try {
-          await this._send("videocall/invite", payload);
+          const res = await this._send("videocall/invite", payload);
+          if (res?.video_profile) {
+            this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
+          }
         } catch (e) {
           // SELF-HEAL: the server may have lost our registration (HA restart,
           // superseded connection) while we still think we're online —
           // re-register and retry once before surfacing a failure.
           if (e?.code !== "not_registered") throw e;
           await this._register();
-          await this._send("videocall/invite", payload);
+          const res = await this._send("videocall/invite", payload);
+          if (res?.video_profile) {
+            this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
+          }
         }
       } catch (e) {
         this.session._teardown("invite failed: " + (e?.message || e?.code || e));
@@ -891,7 +951,10 @@
         setTimeout(() => {
           if (this.session && this.session.state !== "ended") return;
           this._emit("status", "connection failed — retrying…");
-          this.invite(li.target, li.media, li.dropIn, li.label, true).catch(noop);
+          this.invite(
+            li.target, li.media, li.dropIn, li.label,
+            li.videoOverrides, li.mirrorLocal, true,
+          ).catch(noop);
         }, 800);
       }
     }
@@ -982,7 +1045,8 @@ button{border:0;border-radius:50%;cursor:pointer;color:#fff;display:flex;flex-di
 .ctrl.hang{background:#d33}
 video{background:#000;border-radius:12px}
 #remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:0}
-#local{position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px));width:22vw;max-width:220px;aspect-ratio:3/4;object-fit:cover;transform:scaleX(-1);z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
+#local{position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px));width:22vw;max-width:220px;aspect-ratio:3/4;object-fit:cover;z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
+#local.mirrored{transform:scaleX(-1)}
 .callui{display:none;position:absolute;inset:0}
 .callui .bar{position:absolute;bottom:calc(26px + env(safe-area-inset-bottom,0px));left:0;right:0;display:flex;justify-content:center;gap:22px;z-index:3;transition:opacity .3s,transform .3s}
 .dur{position:absolute;top:calc(18px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;opacity:.85;z-index:3;font-size:17px;transition:opacity .3s}
@@ -1175,6 +1239,7 @@ video{background:#000;border-radius:12px}
       this._session = session;
       const $ = (id) => this.shadowRoot.getElementById(id);
       const subs = [];
+      $("local").classList.toggle("mirrored", session.mirrorLocal);
 
       // Local PiP: shown ONLY while outgoing video actually flows — camera off
       // or audio-only means NO box at all, just the remote video.
@@ -1438,7 +1503,11 @@ h3{margin:0;font-size:15px}
           b.onclick = () => {
             const o = selected();
             if (!o) return;
-            window.VideoCallCore.invite(o.target, media, dropIn, o.plainLabel)
+            window.VideoCallCore.invite(
+              o.target, media, dropIn, o.plainLabel,
+              videoOverridesFromConfig(this._config),
+              typeof this._config.mirror_local === "boolean" ? this._config.mirror_local : null,
+            )
               .catch((e) => this._status("Call failed: " + (e?.message || e?.code || e)));
           };
           return b;
@@ -1573,7 +1642,11 @@ button[disabled]{opacity:.35;cursor:default}
       this.shadowRoot.getElementById("btn").onclick = () => {
         if (this._picker) { this._openPicker(name); return; }
         window.VideoCallCore
-          .invite(this._target, c.media || "video", !!c.drop_in, name)
+          .invite(
+            this._target, c.media || "video", !!c.drop_in, name,
+            videoOverridesFromConfig(c),
+            typeof c.mirror_local === "boolean" ? c.mirror_local : null,
+          )
           .catch((e) => console.warn("[videocall-button] call failed:", e?.message || e?.code || e));
       };
       this._subscribe();
@@ -1589,7 +1662,11 @@ button[disabled]{opacity:.35;cursor:default}
         c.sections || ["persons", "areas", "devices"],
         (o) => {
           window.VideoCallCore
-            .invite(o.target, c.media || "video", !!c.drop_in && o.dropInOk, o.plainLabel)
+            .invite(
+              o.target, c.media || "video", !!c.drop_in && o.dropInOk, o.plainLabel,
+              videoOverridesFromConfig(c),
+              typeof c.mirror_local === "boolean" ? c.mirror_local : null,
+            )
             .catch((e) => console.warn("[videocall-button] call failed:", e?.message || e?.code || e));
         },
       );
@@ -1605,39 +1682,115 @@ button[disabled]{opacity:.35;cursor:default}
     }
   }
 
-  class VideocallButtonEditor extends HTMLElement {
+  class VideocallEditorBase extends HTMLElement {
     setConfig(config) { this._config = { ...config }; this._render(); }
     set hass(h) {}
-    _render() {
-      if (!this._root) this._root = this.attachShadow({ mode: "open" });
-      this._root.innerHTML = `
-<div style="padding:8px;font:13px system-ui">
-  <p>One-tap call button. Fixed target (one of), or NO target = tap opens a picker:</p>
-  <pre>person: person.mark      # or
-area: kitchen            # area_id
-device: &lt;client_id&gt;      # endpoint serial number
-mobile: mobile_app_x     # notify service
-
-sections: [persons, areas, devices]  # picker groups
-name: "Call Mark"        # optional
-media: video | audio
-drop_in: true            # auto-answer (browsers only)
-height: 96               # button height (px) — grow the button
-icon_height: 40          # glyph size (px), like button card icon_height</pre>
-</div>`;
+    _change(key, value) {
+      const next = { ...this._config };
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+      this._config = next;
+      this.dispatchEvent(new CustomEvent("config-changed", {
+        detail: { config: next }, bubbles: true, composed: true,
+      }));
+      this._render();
+    }
+    _mediaHtml() {
+      const c = this._config || {};
+      const codec = VIDEO_CODECS.includes(c.video_codec) ? c.video_codec : "inherit";
+      const mirror = typeof c.mirror_local === "boolean" ? String(c.mirror_local) : "inherit";
+      const options = ["inherit", ...VIDEO_CODECS].map(
+        (v) => `<option value="${v}"${v === codec ? " selected" : ""}>${v === "inherit" ? "Inherit integration default" : v}</option>`,
+      ).join("");
+      const mirrorOptions = [
+        ["inherit", "Inherit integration default"],
+        ["true", "Mirrored"],
+        ["false", "Not mirrored"],
+      ].map(([v, label]) => `<option value="${v}"${v === mirror ? " selected" : ""}>${label}</option>`).join("");
+      return `
+<fieldset>
+  <legend>Media overrides for calls started here</legend>
+  <label>Codec<select data-media="video_codec">${options}</select></label>
+  <div class="pair">
+    <label>Width (px)<input data-media="video_width" type="number" min="160" max="7680" step="1" value="${c.video_width ?? ""}" placeholder="Inherit"></label>
+    <label>Height (px)<input data-media="video_height" type="number" min="120" max="4320" step="1" value="${c.video_height ?? ""}" placeholder="Inherit"></label>
+  </div>
+  <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0.1" max="100" step="0.1" value="${c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit"></label>
+  <label>Local self-preview<select data-media="mirror_local">${mirrorOptions}</select></label>
+  <small>Codec, resolution and bitrate apply to both peers for this call. Mirroring is local only. YAML stores <code>video_bitrate</code> in bits per second.</small>
+</fieldset>`;
+    }
+    _style() {
+      return `<style>
+:host{display:block}
+.editor{padding:12px;font:14px system-ui;color:var(--primary-text-color)}
+fieldset{border:1px solid var(--divider-color);border-radius:10px;margin:10px 0;padding:12px}
+legend{font-weight:600;padding:0 5px}
+label{display:flex;flex-direction:column;gap:5px;margin:10px 0}
+label.check{flex-direction:row;align-items:center}
+input,select{box-sizing:border-box;width:100%;padding:9px;border:1px solid var(--divider-color);border-radius:6px;background:var(--card-background-color);color:var(--primary-text-color)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+small{display:block;color:var(--secondary-text-color);line-height:1.4}
+pre{white-space:pre-wrap;background:var(--secondary-background-color);padding:8px;border-radius:6px}
+</style>`;
+    }
+    _wireMedia() {
+      this._root.querySelectorAll("[data-media]").forEach((el) => {
+        el.onchange = () => {
+          const key = el.dataset.media;
+          if (key === "video_codec") {
+            this._change(key, el.value === "inherit" ? undefined : el.value);
+          } else if (key === "mirror_local") {
+            this._change(key, el.value === "inherit" ? undefined : el.value === "true");
+          } else {
+            const configKey = key === "video_bitrate_mbps" ? "video_bitrate" : key;
+            const value = el.value === "" ? undefined : Number(el.value);
+            this._change(configKey, value === undefined ? undefined
+              : key === "video_bitrate_mbps" ? Math.round(value * 1_000_000) : Math.round(value));
+          }
+        };
+      });
     }
   }
 
-  class VideocallCardEditor extends HTMLElement {
-    setConfig(config) { this._config = { ...config }; this._render(); }
-    set hass(h) {}
+  class VideocallButtonEditor extends VideocallEditorBase {
     _render() {
       if (!this._root) this._root = this.attachShadow({ mode: "open" });
-      this._root.innerHTML = `
-<div style="padding:8px;font:13px system-ui">
-  <p>No required options. Optional YAML:</p>
-  <pre>hide_roster_sections: [persons, areas, devices]</pre>
+      this._root.innerHTML = `${this._style()}<div class="editor">
+${this._mediaHtml()}
+<p>Target and button layout remain available in YAML:</p>
+<pre>person: person.mark      # or area / device / mobile
+sections: [persons, areas, devices]  # picker groups
+name: "Call Mark"
+media: video | audio
+drop_in: true
+height: 96
+icon_height: 40</pre>
 </div>`;
+      this._wireMedia();
+    }
+  }
+
+  class VideocallCardEditor extends VideocallEditorBase {
+    _render() {
+      if (!this._root) this._root = this.attachShadow({ mode: "open" });
+      const hidden = new Set(this._config?.hide_roster_sections || []);
+      const roster = [["persons", "People"], ["areas", "Areas"], ["devices", "Devices"]]
+        .map(([key, label]) => `<label class="check"><input data-roster="${key}" type="checkbox"${hidden.has(key) ? "" : " checked"}>${label}</label>`)
+        .join("");
+      this._root.innerHTML = `${this._style()}<div class="editor">
+<fieldset><legend>Visible roster sections</legend>${roster}</fieldset>
+${this._mediaHtml()}
+</div>`;
+      this._root.querySelectorAll("[data-roster]").forEach((el) => {
+        el.onchange = () => {
+          const nextHidden = new Set(this._config?.hide_roster_sections || []);
+          if (el.checked) nextHidden.delete(el.dataset.roster);
+          else nextHidden.add(el.dataset.roster);
+          this._change("hide_roster_sections", nextHidden.size ? [...nextHidden] : undefined);
+        };
+      });
+      this._wireMedia();
     }
   }
 

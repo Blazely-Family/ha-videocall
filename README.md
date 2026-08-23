@@ -85,6 +85,32 @@ type: custom:videocall-button   # no target = tap opens a picker
 name: "Call…"
 ```
 
+### Video settings
+
+The integration defaults are configured in **Settings → Devices & services →
+Video Call → Configure → Media defaults**. The defaults are H.264, 2560×1600,
+8 Mbps, and a mirrored local self-preview.
+
+Both cards expose the same optional media overrides in the Lovelace visual
+editor and in YAML:
+
+```yaml
+type: custom:videocall-card
+hide_roster_sections:
+  - devices
+video_codec: H264       # auto, H264, VP8, VP9, or AV1
+video_width: 1920
+video_height: 1080
+video_bitrate: 6000000  # bits per second
+mirror_local: true
+```
+
+The precedence is initiating-card override, integration default, then built-in
+fallback. Codec, resolution, and bitrate are attached to the initiated call so
+both peers use the same profile. `mirror_local` affects only the initiating
+endpoint's self-preview; an answering endpoint uses its own integration
+default. The transmitted and remote video are never mirrored.
+
 ## Calls beyond your LAN (TURN)
 
 Same-network calls work out of the box. Calls across the internet (LTE,

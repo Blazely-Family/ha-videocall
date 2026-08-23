@@ -177,6 +177,7 @@ class Call:
     drop_in: bool = False                   # auto-answer invite (SPEC §5.4a)
     target_type: str = "endpoint"
     target_id: str | None = None
+    video_profile: dict[str, Any] = field(default_factory=dict)
     state: CallState = CallState.RINGING
 
     ringing: set[str] = field(default_factory=set)   # client_ids currently rung
@@ -214,6 +215,7 @@ class Call:
             "drop_in": self.drop_in,
             "target_type": self.target_type,
             "target_id": self.target_id,
+            "video_profile": dict(self.video_profile),
             "created_at": self.created_at,
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,
