@@ -982,7 +982,7 @@ button{border:0;border-radius:50%;cursor:pointer;color:#fff;display:flex;flex-di
 .ctrl.hang{background:#d33}
 video{background:#000;border-radius:12px}
 #remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:0}
-#local{position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px));width:22vw;max-width:220px;aspect-ratio:3/4;object-fit:cover;z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
+#local{position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px));width:22vw;max-width:220px;aspect-ratio:3/4;object-fit:cover;transform:scaleX(-1);z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
 .callui{display:none;position:absolute;inset:0}
 .callui .bar{position:absolute;bottom:calc(26px + env(safe-area-inset-bottom,0px));left:0;right:0;display:flex;justify-content:center;gap:22px;z-index:3;transition:opacity .3s,transform .3s}
 .dur{position:absolute;top:calc(18px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;opacity:.85;z-index:3;font-size:17px;transition:opacity .3s}
