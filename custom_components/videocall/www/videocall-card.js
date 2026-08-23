@@ -1694,7 +1694,11 @@ button[disabled]{opacity:.35;cursor:default}
     set hass(h) {}
     connectedCallback() {
       if (!this._rosterUnsub && window.VideoCallCore) {
+        this._inheritedDefaultsSignature = this._getInheritedDefaultsSignature();
         this._rosterUnsub = window.VideoCallCore.on("roster", () => {
+          const signature = this._getInheritedDefaultsSignature();
+          if (signature === this._inheritedDefaultsSignature) return;
+          this._inheritedDefaultsSignature = signature;
           if (this._config) this._render();
         });
       }
@@ -1702,6 +1706,11 @@ button[disabled]{opacity:.35;cursor:default}
     disconnectedCallback() {
       this._rosterUnsub?.();
       this._rosterUnsub = null;
+    }
+    _getInheritedDefaultsSignature() {
+      const defaults = window.VideoCallCore?.videoDefaults || BUILTIN_VIDEO_DEFAULTS;
+      const mirror = window.VideoCallCore?.mirrorLocal ?? false;
+      return `${defaults.codec}|${defaults.width}|${defaults.height}|${defaults.bitrate}|${mirror}`;
     }
     _change(key, value) {
       const next = { ...this._config };
@@ -1753,9 +1762,12 @@ button[disabled]{opacity:.35;cursor:default}
 fieldset{border:1px solid var(--divider-color);border-radius:10px;margin:10px 0;padding:12px}
 legend{font-weight:600;padding:0 5px}
 label{display:flex;flex-direction:column;gap:5px;margin:10px 0}
-label.check{flex-direction:row;align-items:center}
-input,select{box-sizing:border-box;width:100%;padding:9px;border:1px solid var(--divider-color);border-radius:6px;background:var(--card-background-color);color:var(--primary-text-color)}
+.roster-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+label.check{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;gap:8px;margin:0;padding:10px;border:1px solid var(--divider-color);border-radius:8px;cursor:pointer}
+label.check input[type="checkbox"]{width:18px;height:18px;margin:0;padding:0;accent-color:var(--primary-color)}
+input:not([type="checkbox"]),select{box-sizing:border-box;width:100%;padding:9px;border:1px solid var(--divider-color);border-radius:6px;background:var(--card-background-color);color:var(--primary-text-color)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:420px){.roster-options{grid-template-columns:1fr}}
 small{display:block;color:var(--secondary-text-color);line-height:1.4}
 pre{white-space:pre-wrap;background:var(--secondary-background-color);padding:8px;border-radius:6px}
 </style>`;
@@ -1809,7 +1821,7 @@ icon_height: 40</pre>
         .map(([key, label]) => `<label class="check"><input data-roster="${key}" type="checkbox"${visible.has(key) ? " checked" : ""}>${label}</label>`)
         .join("");
       this._root.innerHTML = `${this._style()}<div class="editor">
-<fieldset><legend>Visible roster sections</legend>${roster}</fieldset>
+<fieldset><legend>Visible roster sections</legend><div class="roster-options">${roster}</div></fieldset>
 ${this._mediaHtml()}
 </div>`;
       this._root.querySelectorAll("[data-roster]").forEach((el) => {
