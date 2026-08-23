@@ -1692,6 +1692,17 @@ button[disabled]{opacity:.35;cursor:default}
   class VideocallEditorBase extends HTMLElement {
     setConfig(config) { this._config = { ...config }; this._render(); }
     set hass(h) {}
+    connectedCallback() {
+      if (!this._rosterUnsub && window.VideoCallCore) {
+        this._rosterUnsub = window.VideoCallCore.on("roster", () => {
+          if (this._config) this._render();
+        });
+      }
+    }
+    disconnectedCallback() {
+      this._rosterUnsub?.();
+      this._rosterUnsub = null;
+    }
     _change(key, value) {
       const next = { ...this._config };
       if (value === undefined) delete next[key];
@@ -1707,13 +1718,18 @@ button[disabled]{opacity:.35;cursor:default}
     }
     _mediaHtml() {
       const c = this._config || {};
+      const defaults = window.VideoCallCore?.videoDefaults || BUILTIN_VIDEO_DEFAULTS;
+      const defaultMirror = window.VideoCallCore?.mirrorLocal ?? false;
+      const inheritedBitrate = defaults.bitrate > 0
+        ? `${defaults.bitrate / 1_000_000} Mbps`
+        : "browser managed";
       const codec = VIDEO_CODECS.includes(c.video_codec) ? c.video_codec : "inherit";
       const mirror = typeof c.mirror_local === "boolean" ? String(c.mirror_local) : "inherit";
       const options = ["inherit", ...VIDEO_CODECS].map(
-        (v) => `<option value="${v}"${v === codec ? " selected" : ""}>${v === "inherit" ? "Inherit integration default" : v}</option>`,
+        (v) => `<option value="${v}"${v === codec ? " selected" : ""}>${v === "inherit" ? `Inherit (${defaults.codec})` : v}</option>`,
       ).join("");
       const mirrorOptions = [
-        ["inherit", "Inherit integration default"],
+        ["inherit", `Inherit (${defaultMirror ? "mirrored" : "not mirrored"})`],
         ["true", "Mirrored"],
         ["false", "Not mirrored"],
       ].map(([v, label]) => `<option value="${v}"${v === mirror ? " selected" : ""}>${label}</option>`).join("");
@@ -1722,10 +1738,10 @@ button[disabled]{opacity:.35;cursor:default}
   <legend>Media overrides for calls started here</legend>
   <label>Codec<select data-media="video_codec">${options}</select></label>
   <div class="pair">
-    <label>Width (px)<input data-media="video_width" type="number" min="160" max="7680" step="1" value="${c.video_width ?? ""}" placeholder="Inherit"></label>
-    <label>Height (px)<input data-media="video_height" type="number" min="120" max="4320" step="1" value="${c.video_height ?? ""}" placeholder="Inherit"></label>
+    <label>Width (px)<input data-media="video_width" type="number" min="160" max="7680" step="1" value="${c.video_width ?? ""}" placeholder="Inherit (${defaults.width})"></label>
+    <label>Height (px)<input data-media="video_height" type="number" min="120" max="4320" step="1" value="${c.video_height ?? ""}" placeholder="Inherit (${defaults.height})"></label>
   </div>
-  <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0" max="100" step="0.1" value="${c.video_bitrate === 0 ? "0" : c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit"></label>
+  <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0" max="100" step="0.1" value="${c.video_bitrate === 0 ? "0" : c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit (${inheritedBitrate})"></label>
   <label>Local self-preview<select data-media="mirror_local">${mirrorOptions}</select></label>
   <small>Codec, resolution and bitrate apply to both peers for this call. Mirroring is local only. YAML stores <code>video_bitrate</code> in bits per second; 0 keeps browser sender defaults.</small>
 </fieldset>`;
