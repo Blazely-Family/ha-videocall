@@ -50,7 +50,7 @@
           "video_codec": "H264 is hardware-accelerated on the Lenovo wall tablets. Auto leaves codec negotiation to the browsers. An initiating card can override these call-wide defaults.",
           "video_width": "Ideal camera capture width. The browser may choose a nearby supported resolution.",
           "video_height": "Ideal camera capture height. The browser may choose a nearby supported resolution.",
-          "video_bitrate": "WebRTC sender ceiling. 8000000 is 8 Mbps.",
+          "video_bitrate": "WebRTC sender ceiling. 8000000 is 8 Mbps; 0 keeps the browser's default sender behavior.",
           "mirror_local": "Endpoint-local default. This changes only the self-preview, never the transmitted or remote video."
         }
       },

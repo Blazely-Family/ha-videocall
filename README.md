@@ -88,8 +88,9 @@ name: "Call…"
 ### Video settings
 
 The integration defaults are configured in **Settings → Devices & services →
-Video Call → Configure → Media defaults**. The defaults are H.264, 2560×1600,
-8 Mbps, and a mirrored local self-preview.
+Video Call → Configure → Media defaults**. The built-in defaults preserve the
+original integration behavior: automatic browser codec negotiation, 1280×720
+capture, browser-managed sender bitrate, and an unmirrored self-preview.
 
 Both cards expose the same optional media overrides in the Lovelace visual
 editor and in YAML:
@@ -101,7 +102,7 @@ hide_roster_sections:
 video_codec: H264       # auto, H264, VP8, VP9, or AV1
 video_width: 1920
 video_height: 1080
-video_bitrate: 6000000  # bits per second
+video_bitrate: 6000000  # bits per second; 0 = browser default
 mirror_local: true
 ```
 

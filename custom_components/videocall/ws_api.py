@@ -65,7 +65,9 @@ VIDEO_PROFILE_SCHEMA = vol.Schema(
         vol.Optional("codec"): vol.In(VIDEO_CODECS),
         vol.Optional("width"): vol.All(int, vol.Range(min=160, max=7680)),
         vol.Optional("height"): vol.All(int, vol.Range(min=120, max=4320)),
-        vol.Optional("bitrate"): vol.All(int, vol.Range(min=100_000, max=100_000_000)),
+        vol.Optional("bitrate"): vol.Any(
+            0, vol.All(int, vol.Range(min=100_000, max=100_000_000))
+        ),
     },
     extra=vol.PREVENT_EXTRA,
 )

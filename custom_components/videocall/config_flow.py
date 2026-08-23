@@ -141,7 +141,7 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     OPT_VIDEO_BITRATE,
                     default=opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE),
-                ): vol.All(int, vol.Range(min=100_000, max=100_000_000)),
+                ): vol.Any(0, vol.All(int, vol.Range(min=100_000, max=100_000_000))),
                 vol.Optional(
                     OPT_MIRROR_LOCAL,
                     default=opts.get(OPT_MIRROR_LOCAL, DEFAULT_MIRROR_LOCAL),

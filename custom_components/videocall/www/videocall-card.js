@@ -51,7 +51,7 @@
   const noop = () => {};
   const VIDEO_CODECS = ["auto", "H264", "VP8", "VP9", "AV1"];
   const BUILTIN_VIDEO_DEFAULTS = Object.freeze({
-    codec: "H264", width: 2560, height: 1600, bitrate: 8_000_000,
+    codec: "auto", width: 1280, height: 720, bitrate: 0,
   });
 
   const normalizeVideoProfile = (profile, defaults = BUILTIN_VIDEO_DEFAULTS) => {
@@ -60,7 +60,8 @@
       codec: VIDEO_CODECS.includes(merged.codec) ? merged.codec : BUILTIN_VIDEO_DEFAULTS.codec,
       width: Math.max(160, Math.min(7680, Number(merged.width) || BUILTIN_VIDEO_DEFAULTS.width)),
       height: Math.max(120, Math.min(4320, Number(merged.height) || BUILTIN_VIDEO_DEFAULTS.height)),
-      bitrate: Math.max(100_000, Math.min(100_000_000, Number(merged.bitrate) || BUILTIN_VIDEO_DEFAULTS.bitrate)),
+      bitrate: Number(merged.bitrate) === 0 ? 0
+        : Math.max(100_000, Math.min(100_000_000, Number(merged.bitrate) || 0)),
     };
   };
 
@@ -71,7 +72,9 @@
       ["width", "video_width"], ["height", "video_height"], ["bitrate", "video_bitrate"],
     ]) {
       const value = Number(config?.[configKey]);
-      if (Number.isFinite(value) && value > 0) out[key] = value;
+      if (Number.isFinite(value) && (value > 0 || (key === "bitrate" && value === 0))) {
+        out[key] = value;
+      }
     }
     return out;
   };
@@ -492,7 +495,7 @@
 
     async _tuneVideoSender() {
       const sender = this.pc?.getSenders().find((s) => s.track?.kind === "video");
-      if (!sender) return;
+      if (!sender || this.videoProfile.bitrate <= 0) return;
       const parameters = sender.getParameters();
       for (const encoding of parameters.encodings || []) {
         encoding.maxBitrate = this.videoProfile.bitrate;
@@ -1715,9 +1718,9 @@ button[disabled]{opacity:.35;cursor:default}
     <label>Width (px)<input data-media="video_width" type="number" min="160" max="7680" step="1" value="${c.video_width ?? ""}" placeholder="Inherit"></label>
     <label>Height (px)<input data-media="video_height" type="number" min="120" max="4320" step="1" value="${c.video_height ?? ""}" placeholder="Inherit"></label>
   </div>
-  <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0.1" max="100" step="0.1" value="${c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit"></label>
+  <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0" max="100" step="0.1" value="${c.video_bitrate === 0 ? "0" : c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit"></label>
   <label>Local self-preview<select data-media="mirror_local">${mirrorOptions}</select></label>
-  <small>Codec, resolution and bitrate apply to both peers for this call. Mirroring is local only. YAML stores <code>video_bitrate</code> in bits per second.</small>
+  <small>Codec, resolution and bitrate apply to both peers for this call. Mirroring is local only. YAML stores <code>video_bitrate</code> in bits per second; 0 keeps browser sender defaults.</small>
 </fieldset>`;
     }
     _style() {
