@@ -16,6 +16,8 @@
         "title": "Video Call",
         "menu_options": {
           "settings": "Settings",
+          "media": "Media defaults",
+          "preview": "Self-preview defaults",
           "advanced": "Advanced (ICE / notify overrides)",
           "prune": "Prune offline endpoints"
         }
@@ -29,11 +31,35 @@
           "turn_lan_host": "TURN LAN address (optional — lets on-network clients skip NAT hairpin)",
           "turn_stun": "Use my TURN server for STUN too",
           "ring_timeout": "Ring timeout (seconds)",
-          "allow_drop_in": "Allow drop-in by default (per-device consent is set on each device's card)",
+          "allow_drop_in": "Enable drop-in",
           "answer_dashboard": "Dashboard path for mobile Answer deep link"
         },
         "data_description": {
           "turn_stun": "Adds stun: entries for your TURN host(s) so you don't need the Advanced ICE JSON. coturn and most self-hosted TURN servers answer STUN on the same port."
+        }
+      },
+      "media": {
+        "title": "Media defaults",
+        "data": {
+          "video_codec": "Video codec",
+          "video_width": "Target width (pixels)",
+          "video_height": "Target height (pixels)",
+          "video_bitrate": "Maximum video bitrate (Mbps)"
+        },
+        "data_description": {
+          "video_codec": "Auto leaves codec negotiation to the browsers.",
+          "video_width": "Ideal camera capture width. The browser may choose a nearby supported resolution.",
+          "video_height": "Ideal camera capture height. The browser may choose a nearby supported resolution.",
+          "video_bitrate": "0 uses browser-managed bitrate."
+        }
+      },
+      "preview": {
+        "title": "Self-preview defaults",
+        "data": {
+          "mirror_local": "Mirror the local self-preview",
+          "show_local_preview": "Show the local self-preview",
+          "local_preview_aspect": "Self-preview aspect",
+          "local_preview_position": "Self-preview starting position"
         }
       },
       "advanced": {
@@ -48,7 +74,8 @@
       }
     },
     "error": {
-      "invalid_json": "Not valid JSON"
+      "invalid_json": "Not valid JSON",
+      "bitrate_too_low": "Use 0 for browser-managed bitrate, or at least 0.1 Mbps"
     },
     "abort": {
       "pruned": "Removed {count} offline endpoint(s). Online devices were not touched."

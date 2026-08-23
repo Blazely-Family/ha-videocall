@@ -52,9 +52,9 @@ class Endpoint:
     # set when this endpoint IS a companion app unified with a mobile_app
     # device (SPEC §4.4) — links the roster's phone row to this endpoint
     notify_service: str | None = None
-    # DEVICE-OWNED drop-in consent (SPEC §5.4a): None = follow the global
-    # default; [] = nobody; [user_id/name, …] = exclusively those callers
-    drop_in_allow: list | None = None
+    # DEVICE-OWNED drop-in consent (SPEC §5.4a): None/[] = nobody;
+    # bool = everyone/nobody; list = exclusively those callers
+    drop_in_allow: bool | list | None = None
 
     # resolved server-side (device/area registries) — see __init__.py resolver
     device_id: str | None = None
@@ -177,6 +177,7 @@ class Call:
     drop_in: bool = False                   # auto-answer invite (SPEC §5.4a)
     target_type: str = "endpoint"
     target_id: str | None = None
+    video_profile: dict[str, Any] = field(default_factory=dict)
     state: CallState = CallState.RINGING
 
     ringing: set[str] = field(default_factory=set)   # client_ids currently rung
@@ -214,6 +215,7 @@ class Call:
             "drop_in": self.drop_in,
             "target_type": self.target_type,
             "target_id": self.target_id,
+            "video_profile": dict(self.video_profile),
             "created_at": self.created_at,
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,

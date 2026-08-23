@@ -8,6 +8,12 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     OPT_TURN_CREDENTIAL,
@@ -17,14 +23,31 @@ from .const import (
     OPT_TURN_USERNAME,
     DEFAULT_ALLOW_DROP_IN,
     DEFAULT_ANSWER_DASHBOARD,
+    DEFAULT_LOCAL_PREVIEW_ASPECT,
+    DEFAULT_LOCAL_PREVIEW_POSITION,
+    DEFAULT_MIRROR_LOCAL,
     DEFAULT_RING_TIMEOUT,
+    DEFAULT_SHOW_LOCAL_PREVIEW,
     DEFAULT_TURN_STUN,
+    DEFAULT_VIDEO_BITRATE,
+    DEFAULT_VIDEO_CODEC,
+    DEFAULT_VIDEO_HEIGHT,
+    DEFAULT_VIDEO_WIDTH,
     DOMAIN,
     OPT_ALLOW_DROP_IN,
     OPT_ANSWER_DASHBOARD,
     OPT_ICE_SERVERS,
+    OPT_LOCAL_PREVIEW_ASPECT,
+    OPT_LOCAL_PREVIEW_POSITION,
+    OPT_MIRROR_LOCAL,
     OPT_PERSON_NOTIFY_MAP,
     OPT_RING_TIMEOUT,
+    OPT_SHOW_LOCAL_PREVIEW,
+    OPT_VIDEO_BITRATE,
+    OPT_VIDEO_CODEC,
+    OPT_VIDEO_HEIGHT,
+    OPT_VIDEO_WIDTH,
+    VIDEO_CODECS,
 )
 
 
@@ -51,13 +74,23 @@ def _prefill(key, source, default=""):
     return vol.Optional(key, description={"suggested_value": source.get(key, default)})
 
 
+def _dropdown(options):
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=options,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 class VideocallOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         # menu = the closest thing to buttons a config flow offers. Common config
         # lives in Settings; the error-prone raw-JSON overrides live in Advanced
         # (a typo there silently breaks calls, so keep it out of the way).
         return self.async_show_menu(
-            step_id="init", menu_options=["settings", "advanced", "prune"]
+            step_id="init",
+            menu_options=["settings", "media", "preview", "advanced", "prune"],
         )
 
     async def async_step_prune(self, user_input=None):
@@ -107,6 +140,89 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
             }
         )
         return self.async_show_form(step_id="settings", data_schema=schema)
+
+    async def async_step_media(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            bitrate_mbps = user_input[OPT_VIDEO_BITRATE]
+            if bitrate_mbps != 0 and bitrate_mbps < 0.1:
+                errors[OPT_VIDEO_BITRATE] = "bitrate_too_low"
+            else:
+                options = dict(user_input)
+                options[OPT_VIDEO_BITRATE] = round(bitrate_mbps * 1_000_000)
+                return self._save(options)
+
+        opts = self.config_entry.options
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    OPT_VIDEO_CODEC,
+                    default=opts.get(OPT_VIDEO_CODEC, DEFAULT_VIDEO_CODEC),
+                ): _dropdown(list(VIDEO_CODECS)),
+                vol.Optional(
+                    OPT_VIDEO_WIDTH,
+                    default=opts.get(OPT_VIDEO_WIDTH, DEFAULT_VIDEO_WIDTH),
+                ): vol.All(int, vol.Range(min=160, max=7680)),
+                vol.Optional(
+                    OPT_VIDEO_HEIGHT,
+                    default=opts.get(OPT_VIDEO_HEIGHT, DEFAULT_VIDEO_HEIGHT),
+                ): vol.All(int, vol.Range(min=120, max=4320)),
+                vol.Optional(
+                    OPT_VIDEO_BITRATE,
+                    default=opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE)
+                    / 1_000_000,
+                ): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
+            }
+        )
+        return self.async_show_form(
+            step_id="media", data_schema=schema, errors=errors
+        )
+
+    async def async_step_preview(self, user_input=None):
+        if user_input is not None:
+            return self._save(user_input)
+
+        opts = self.config_entry.options
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    OPT_MIRROR_LOCAL,
+                    default=opts.get(OPT_MIRROR_LOCAL, DEFAULT_MIRROR_LOCAL),
+                ): bool,
+                vol.Optional(
+                    OPT_SHOW_LOCAL_PREVIEW,
+                    default=opts.get(
+                        OPT_SHOW_LOCAL_PREVIEW, DEFAULT_SHOW_LOCAL_PREVIEW
+                    ),
+                ): bool,
+                vol.Optional(
+                    OPT_LOCAL_PREVIEW_ASPECT,
+                    default=opts.get(
+                        OPT_LOCAL_PREVIEW_ASPECT, DEFAULT_LOCAL_PREVIEW_ASPECT
+                    ),
+                ): _dropdown(
+                    [
+                        SelectOptionDict(value="auto", label="Auto"),
+                        SelectOptionDict(value="portrait", label="Portrait"),
+                        SelectOptionDict(value="landscape", label="Landscape"),
+                    ]
+                ),
+                vol.Optional(
+                    OPT_LOCAL_PREVIEW_POSITION,
+                    default=opts.get(
+                        OPT_LOCAL_PREVIEW_POSITION, DEFAULT_LOCAL_PREVIEW_POSITION
+                    ),
+                ): _dropdown(
+                    [
+                        SelectOptionDict(value="top_left", label="Top left"),
+                        SelectOptionDict(value="top_right", label="Top right"),
+                        SelectOptionDict(value="bottom_left", label="Bottom left"),
+                        SelectOptionDict(value="bottom_right", label="Bottom right"),
+                    ]
+                ),
+            }
+        )
+        return self.async_show_form(step_id="preview", data_schema=schema)
 
     async def async_step_advanced(self, user_input=None):
         # Raw-JSON overrides / troubleshooting only — most people never touch

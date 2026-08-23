@@ -16,17 +16,41 @@ OPT_TURN_STUN = "turn_stun"              # also derive stun: entries from the TU
 # Advanced: raw RTCIceServer[] JSON (merged with the TURN fields above).
 OPT_ICE_SERVERS = "ice_servers"          # JSON string, RTCIceServer[]
 OPT_RING_TIMEOUT = "ring_timeout"        # seconds
-OPT_ALLOW_DROP_IN = "allow_drop_in"      # DEFAULT drop-in policy (devices w/o consent list)
+OPT_ALLOW_DROP_IN = "allow_drop_in"      # Master switch; endpoint policy grants access
 # NOTE: per-device drop-in consent is DEVICE-OWNED (declared at register from
 # the card's "Drop-in here" control) — deliberately NOT an integration option.
 OPT_ANSWER_DASHBOARD = "answer_dashboard"  # deep-link base path for mobile answer
 OPT_PERSON_NOTIFY_MAP = "person_notify_map"  # JSON: {"person.x": ["notify.mobile_app_y"]}
+OPT_VIDEO_CODEC = "video_codec"
+OPT_VIDEO_WIDTH = "video_width"
+OPT_VIDEO_HEIGHT = "video_height"
+OPT_VIDEO_BITRATE = "video_bitrate"
+OPT_MIRROR_LOCAL = "mirror_local"
+OPT_SHOW_LOCAL_PREVIEW = "show_local_preview"
+OPT_LOCAL_PREVIEW_ASPECT = "local_preview_aspect"
+OPT_LOCAL_PREVIEW_POSITION = "local_preview_position"
 
 DEFAULT_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"}]'
 DEFAULT_TURN_STUN = False
 DEFAULT_RING_TIMEOUT = 30
 DEFAULT_ALLOW_DROP_IN = True
 DEFAULT_ANSWER_DASHBOARD = "/lovelace"
+DEFAULT_VIDEO_CODEC = "auto"
+DEFAULT_VIDEO_WIDTH = 1280
+DEFAULT_VIDEO_HEIGHT = 720
+DEFAULT_VIDEO_BITRATE = 0
+DEFAULT_MIRROR_LOCAL = False
+DEFAULT_SHOW_LOCAL_PREVIEW = True
+DEFAULT_LOCAL_PREVIEW_ASPECT = "auto"
+DEFAULT_LOCAL_PREVIEW_POSITION = "bottom_right"
+VIDEO_CODECS = ("auto", "H264", "VP8", "VP9", "AV1")
+LOCAL_PREVIEW_ASPECTS = ("auto", "portrait", "landscape")
+LOCAL_PREVIEW_POSITIONS = (
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right",
+)
 
 # --- websocket API (SPEC.md §5) ----------------------------------------------
 WS_REGISTER = "videocall/register"

@@ -37,6 +37,7 @@ from .const import (
     SIGNAL_CALL_LOG,
     SIGNAL_ENDPOINT_UPDATE,
     SIGNAL_NEW_ENDPOINT,
+    VIDEO_CODECS,
     WS_ACCEPT,
     WS_ANSWER,
     WS_CANCEL,
@@ -57,6 +58,18 @@ TARGET_SCHEMA = vol.Schema(
         vol.Required("type"): vol.In(["endpoint", "area", "person", "mobile", "all"]),
         vol.Optional("id"): vol.Any(str, None),
     }
+)
+
+VIDEO_PROFILE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("codec"): vol.In(VIDEO_CODECS),
+        vol.Optional("width"): vol.All(int, vol.Range(min=160, max=7680)),
+        vol.Optional("height"): vol.All(int, vol.Range(min=120, max=4320)),
+        vol.Optional("bitrate"): vol.Any(
+            0, vol.All(int, vol.Range(min=100_000, max=100_000_000))
+        ),
+    },
+    extra=vol.PREVENT_EXTRA,
 )
 
 
@@ -151,6 +164,9 @@ def _roster_payload(hass: HomeAssistant) -> dict[str, Any]:
             "ice_servers": data.ice_servers,
             "ring_timeout": data.ring_timeout,
             "allow_drop_in": data.allow_drop_in,
+            "video_defaults": data.video_defaults,
+            "mirror_local": data.mirror_local,
+            "local_preview_defaults": data.local_preview_defaults,
         },
     }
 
@@ -247,8 +263,11 @@ def async_fail_endpoint_calls(hass: HomeAssistant, client_id: str, reason: EndRe
         ),
         vol.Optional("ua_hint"): vol.Any(vol.In(["iphone", "ipad"]), None),
         vol.Optional("browser_hint"): vol.All(str, vol.Length(max=48)),
-        # device-owned drop-in consent: None=default, []=nobody, [users…]=only
-        vol.Optional("drop_in_allow"): vol.Any(None, [vol.All(str, vol.Length(max=64))]),
+        # device-owned consent: None=nobody, bool=everyone/nobody, list=only
+        vol.Optional("drop_in_allow"): vol.Any(
+            None, bool, [vol.All(str, vol.Length(max=255))]
+        ),
+        vol.Optional("drop_in_policy_fixed", default=False): bool,
         vol.Optional("name"): vol.All(str, vol.Length(max=120)),
         vol.Optional("browser_mod_id"): vol.All(str, vol.Length(max=64)),
     }
@@ -273,13 +292,17 @@ async def ws_register(hass: HomeAssistant, connection, msg: dict) -> None:
     def send_event(payload: dict) -> None:
         connection.send_message(websocket_api.event_message(msg_id, payload))
 
+    drop_in_allow = msg.get("drop_in_allow")
+    if not data.allow_drop_in:
+        drop_in_allow = None
+
     endpoint = data.endpoints.upsert(
         Endpoint(
             client_id=client_id,
             ua_kind=msg["ua_kind"],
             ua_hint=msg.get("ua_hint"),
             browser_hint=msg.get("browser_hint"),
-            drop_in_allow=msg.get("drop_in_allow"),
+            drop_in_allow=drop_in_allow,
             name=msg.get("name", ""),
             browser_mod_id=msg.get("browser_mod_id"),
             user_id=connection.user.id if connection.user else None,
@@ -353,6 +376,7 @@ async def ws_register(hass: HomeAssistant, connection, msg: dict) -> None:
             _push(endpoint, EVT_RING, {
                 "call_id": ringing_call.call_id,
                 "media": ringing_call.media,
+                "video_profile": ringing_call.video_profile,
                 "caller": caller_ep.info() if caller_ep else {},
                 "target_type": ringing_call.target_type,
                 "drop_in": False,
@@ -379,6 +403,7 @@ def ws_roster(hass: HomeAssistant, connection, msg: dict) -> None:
         vol.Required("target"): TARGET_SCHEMA,
         vol.Optional("media", default="video"): vol.In(["video", "audio"]),
         vol.Optional("drop_in", default=False): bool,
+        vol.Optional("video_profile"): VIDEO_PROFILE_SCHEMA,
     }
 )
 @websocket_api.async_response
@@ -395,6 +420,7 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
     # drop-in consent is per-TARGET (SPEC §5.4a): blocked targets ring
     # normally instead of auto-answering — the call always goes through.
     drop_in = msg["drop_in"]
+    video_profile = data.resolve_video_profile(msg.get("video_profile"))
 
     target = msg["target"]
     target_type = target["type"]
@@ -465,6 +491,7 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
             drop_in=drop_in,
             target_type=target_type,
             target_id=target_id,
+            video_profile=video_profile,
             ringing={t.client_id for t in targets},
             mobile_pending=len(notify_services),
             mobile_notify_services=notify_services,
@@ -478,9 +505,10 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
         _push(t, EVT_RING, {
             "call_id": call.call_id,
             "media": call.media,
+            "video_profile": call.video_profile,
             "caller": caller.info(),
             "target_type": target_type,
-            # per-endpoint consent: unlisted devices follow the global default
+            # Per-endpoint consent: unconfigured devices never auto-answer.
             "drop_in": drop_in and data.drop_in_allowed(t, caller),
         })
         async_dispatcher_send(hass, SIGNAL_ENDPOINT_UPDATE, t.client_id)
@@ -515,6 +543,7 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
         {
             "call_id": call.call_id,
             "media": call.media,
+            "video_profile": call.video_profile,
             "drop_in": drop_in,
             "caller": caller.info(),
             "target_type": target_type,
@@ -525,7 +554,12 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
     )
     async_dispatcher_send(hass, SIGNAL_ENDPOINT_UPDATE, caller.client_id)
     connection.send_result(
-        msg["id"], {"ringing": sorted(call.ringing), "mobile_notified": notify_services}
+        msg["id"],
+        {
+            "ringing": sorted(call.ringing),
+            "mobile_notified": notify_services,
+            "video_profile": call.video_profile,
+        },
     )
 
 
@@ -608,14 +642,26 @@ def ws_accept(hass: HomeAssistant, connection, msg: dict) -> None:
 
     caller = data.endpoints.get(call.caller_id)
     if caller:
-        _push(caller, EVT_ACCEPTED, {"call_id": call.call_id, "peer": callee.info()})
+        _push(
+            caller,
+            EVT_ACCEPTED,
+            {
+                "call_id": call.call_id,
+                "peer": callee.info(),
+                "video_profile": call.video_profile,
+            },
+        )
 
     async_dispatcher_send(hass, SIGNAL_ENDPOINT_UPDATE, callee.client_id)
     # media/caller in the result let a late-joining endpoint (deep link, no
     # ring event ever received) build its session from the accept alone.
     connection.send_result(
         msg["id"],
-        {"caller": caller.info() if caller else None, "media": call.media},
+        {
+            "caller": caller.info() if caller else None,
+            "media": call.media,
+            "video_profile": call.video_profile,
+        },
     )
 
 

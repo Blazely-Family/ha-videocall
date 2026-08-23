@@ -71,6 +71,43 @@ Or manually add the custom repository:
 type: custom:videocall-card
 ```
 
+### Drop-in permission
+
+The **Enable drop-in** master switch is on by default. Individual endpoints
+default to **No one** until a card policy grants access. The switch is in
+**Settings → Devices & services → Video Call → Configure → Settings**. When it
+is off, every drop-in attempt rings normally and card policies and controls
+cannot enable auto-answering.
+The visual card editor replaces its drop-in controls with a disabled-globally
+notice while the master switch is off, and rendered roster cards hide their
+drop-in action buttons.
+
+When drop-in is enabled, endpoints default to **No one**. The card control
+offers **Everyone**, **No one**, and **Only selected people**. A fixed card
+policy hides that runtime control.
+
+Set `drop_in_allow` on a roster card to fix the endpoint-wide policy and hide
+the control:
+
+```yaml
+type: custom:videocall-card
+drop_in_allow: everyone  # or none
+```
+
+```yaml
+type: custom:videocall-card
+drop_in_allow:
+  - person.mark
+  - person.alex
+```
+
+Multiple roster cards in one browser share one endpoint. Matching fixed
+policies are allowed; conflicting policies show a configuration error and
+fail safe to normal ringing. A denied drop-in always degrades to a normal ring
+rather than rejecting the call. Lovelace editor previews do not participate in
+policy coordination, so unsaved edits cannot conflict with or change the live
+endpoint policy.
+
 **Button card** — one-tap call to a fixed target, or a target picker:
 
 ```yaml
@@ -84,6 +121,44 @@ drop_in: true
 type: custom:videocall-button   # no target = tap opens a picker
 name: "Call…"
 ```
+
+### Video settings
+
+The integration defaults are configured in **Settings → Devices & services →
+Video Call → Configure**. Video capture and encoding use **Media defaults**;
+local preview behavior uses **Self-preview defaults**. The defaults are
+automatic browser codec negotiation, 1280×720 capture, browser-managed sender
+bitrate, and an unmirrored self-preview that follows the local camera
+orientation.
+
+Both cards expose the same optional media overrides in the Lovelace visual
+editor and in YAML:
+
+```yaml
+type: custom:videocall-card
+title: Video call        # set to "" to hide the heading
+sections:
+  - persons
+  - areas
+video_codec: H264       # auto, H264, VP8, VP9, or AV1
+video_width: 1920
+video_height: 1080
+video_bitrate: 6000000  # bits per second; 0 = browser default
+mirror_local: true
+show_local_preview: true
+local_preview_aspect: landscape
+local_preview_position: top_right
+```
+
+The precedence is initiating-card override, integration default, then built-in
+fallback. Codec, resolution, and bitrate are attached to the initiated call so
+both peers use the same profile. Self-preview settings affect only the
+initiating endpoint; an answering endpoint uses its own integration defaults.
+The preview can be dragged during a call and resets to its configured starting
+position for the next call.
+
+`sections` lists the roster groups to display. `hide_roster_sections` is also
+accepted in YAML, while the visual editor writes `sections`.
 
 ## Calls beyond your LAN (TURN)
 

@@ -21,8 +21,9 @@ re-deciding anything.
    person (or phone) is *always* callable, never gated on an open session.
 3. **Drop in:** auto-connect to a target without it having to answer (Alexa
    Drop In style) — for kiosks/wall panels with persistent cam/mic permission.
-   Globally switchable off (`allow_drop_in` option). Phones can't auto-answer a
-   push, so a drop-in that reaches a phone degrades to a normal ring there.
+   Enabled by default and switchable with the `allow_drop_in` option. Phones
+   can't auto-answer a push, so a drop-in that reaches a phone degrades to a
+   normal ring there.
 4. **Zero-config:** config flow is a single confirm (no fields). Persons, mobile
    devices, and browser endpoints (with their rooms) are auto-discovered.
 5. **Coexist** with the browser code already deployed on this HA instance
@@ -192,7 +193,7 @@ caller-minted UUIDv4.
 
 | Command | Payload | Result / effect |
 |---|---|---|
-| `videocall/register` | `client_id`, `ua_kind`, `name?`, `browser_mod_id?` | Registers endpoint + **subscribes** it to events (the long-lived message id). Result: `{endpoint_id, name, area_id, area_name, ice_servers, ring_timeout, allow_drop_in}`. Re-register with same `client_id` on a new connection supersedes the old one. |
+| `videocall/register` | `client_id`, `ua_kind`, `name?`, `browser_mod_id?`, `drop_in_allow?`, `drop_in_policy_fixed?` | Registers endpoint + **subscribes** it to events (the long-lived message id). `drop_in_allow`: `null` = nobody, boolean = everyone/nobody, list = only those users/person entities. The server ignores all policies while the master drop-in switch is disabled. Re-register with same `client_id` on a new connection supersedes the old one. |
 | `videocall/roster` | — | Result: `{endpoints: [EndpointInfo], mobiles: [MobileInfo], areas: [{area_id, name, online_count, push_count}], persons: [{entity_id, name, user_id, online}], config: {ice_servers, ring_timeout, allow_drop_in}}`. `persons[].online` reflects browser presence only — persons and mobiles are ALWAYS callable via push (§4.4). `config` rides on every roster result AND push — it is how entry options (esp. a TURN server) reach clients, since the register result is consumed by the subscription helper. |
 | `videocall/invite` | `call_id`, `target: {type: endpoint\|area\|person\|mobile\|all, id?}`, `media: video\|audio`, `drop_in?: bool` | Creates call in state `ringing`; pushes `ring` to resolved endpoints; pushes mobile notifications (person → their phones; mobile → that phone; area → phones in the area; all → every phone); arms ring timeout. `drop_in: true` → `ring` carries `drop_in` and receiving browser endpoints auto-accept (§5.5); rejected with `drop_in_disabled` if the option is off. Errors: `busy_here` (a target endpoint is in a call — still rings idle ones), `no_targets`, `caller_busy`. |
 | `videocall/cancel` | `call_id` | Caller aborts ringing → `ring_cancel` to all ringing endpoints + mobile clear. |
@@ -264,13 +265,16 @@ nobody-auto-accepted case, e.g. panel powered off). Client-side contract:
   for getUserMedia; gestureless auto-accept would fail).
 - **Consent is per-TARGET, DEVICE-OWNED, enforced server-side.** Each device
   declares its own allowed drop-in callers via the card's "Drop-in on this
-  device" control (Default / No one / Only…people), persisted in that
-  browser's localStorage (`vcall:dropin_allow`) and sent with every
-  `videocall/register` (`drop_in_allow`: `null` = follow the global
-  `allow_drop_in` DEFAULT; `[]` = nobody; `[user_id…]` = exclusively those
-  users, global ignored). This is deliberately card-side rather than
-  integration config — household trust model, not high-security; the device
-  being configured is the device you're standing at. NOTE: translation
+  device" control (Everyone / No one / Only…people),
+  persisted in that browser's localStorage (`vcall:dropin_allow`) and sent
+  with every `videocall/register`. The integration's master switch can disable
+  drop-in entirely. A roster card may instead fix `drop_in_allow` in YAML to
+  `everyone`, `none`, or a list of person entity IDs; a fixed policy hides the
+  runtime control. Multiple cards share one endpoint and conflicting fixed
+  policies fail safe to no auto-answer while displaying an error.
+  Wire values are `null` = nobody, boolean = everyone/nobody, and a
+  list = exclusively those user IDs, user names, or person entities. NOTE:
+  translation
   strings must never contain literal `{}` (HA parses them as placeholders →
   MALFORMED_ARGUMENT). A blocked drop-in **degrades to a normal ring** on
   that device (the call always goes through; that target just has to

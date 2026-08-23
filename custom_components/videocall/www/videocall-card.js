@@ -32,7 +32,7 @@
   } catch {}
 
   if (window.__VCALL_VENDOR__) return; // idempotent under double resource load
-  const VERSION = "0.13.0";
+  const VERSION = "0.14.0";
   window.__VCALL_VENDOR__ = { version: VERSION };
 
   const LS_CLIENT_ID = "vcall:client_id";
@@ -49,6 +49,122 @@
   const MEDIA_STALL_MS = 30000;
 
   const noop = () => {};
+  const VIDEO_CODECS = ["auto", "H264", "VP8", "VP9", "AV1"];
+  const BUILTIN_VIDEO_DEFAULTS = Object.freeze({
+    codec: "auto", width: 1280, height: 720, bitrate: 0,
+  });
+  const PREVIEW_ASPECTS = ["auto", "portrait", "landscape"];
+  const PREVIEW_POSITIONS = ["top_left", "top_right", "bottom_left", "bottom_right"];
+  const BUILTIN_LOCAL_PREVIEW_DEFAULTS = Object.freeze({
+    visible: true, aspect: "auto", position: "bottom_right", mirrored: false,
+  });
+
+  const normalizeVideoProfile = (profile, defaults = BUILTIN_VIDEO_DEFAULTS) => {
+    const merged = { ...BUILTIN_VIDEO_DEFAULTS, ...defaults, ...(profile || {}) };
+    return {
+      codec: VIDEO_CODECS.includes(merged.codec) ? merged.codec : BUILTIN_VIDEO_DEFAULTS.codec,
+      width: Math.max(160, Math.min(7680, Number(merged.width) || BUILTIN_VIDEO_DEFAULTS.width)),
+      height: Math.max(120, Math.min(4320, Number(merged.height) || BUILTIN_VIDEO_DEFAULTS.height)),
+      bitrate: Number(merged.bitrate) === 0 ? 0
+        : Math.max(100_000, Math.min(100_000_000, Number(merged.bitrate) || 0)),
+    };
+  };
+
+  const videoOverridesFromConfig = (config) => {
+    const out = {};
+    if (VIDEO_CODECS.includes(config?.video_codec)) out.codec = config.video_codec;
+    for (const [key, configKey] of [
+      ["width", "video_width"], ["height", "video_height"], ["bitrate", "video_bitrate"],
+    ]) {
+      const value = Number(config?.[configKey]);
+      if (Number.isFinite(value) && (value > 0 || (key === "bitrate" && value === 0))) {
+        out[key] = value;
+      }
+    }
+    return out;
+  };
+
+  const normalizeLocalPreview = (settings, defaults = BUILTIN_LOCAL_PREVIEW_DEFAULTS) => {
+    const merged = { ...BUILTIN_LOCAL_PREVIEW_DEFAULTS, ...defaults, ...(settings || {}) };
+    return {
+      visible: merged.visible !== false,
+      aspect: PREVIEW_ASPECTS.includes(merged.aspect)
+        ? merged.aspect : BUILTIN_LOCAL_PREVIEW_DEFAULTS.aspect,
+      position: PREVIEW_POSITIONS.includes(merged.position)
+        ? merged.position : BUILTIN_LOCAL_PREVIEW_DEFAULTS.position,
+      mirrored: merged.mirrored === true,
+    };
+  };
+
+  const localPreviewOverridesFromConfig = (config) => {
+    const out = {};
+    if (typeof config?.show_local_preview === "boolean") out.visible = config.show_local_preview;
+    if (PREVIEW_ASPECTS.includes(config?.local_preview_aspect)) {
+      out.aspect = config.local_preview_aspect;
+    }
+    if (PREVIEW_POSITIONS.includes(config?.local_preview_position)) {
+      out.position = config.local_preview_position;
+    }
+    if (typeof config?.mirror_local === "boolean") out.mirrored = config.mirror_local;
+    return out;
+  };
+
+  const fixedDropInPolicyFromConfig = (config) => {
+    if (!Object.prototype.hasOwnProperty.call(config || {}, "drop_in_allow")) {
+      return { fixed: false };
+    }
+    const raw = config.drop_in_allow;
+    if (raw === "default") return { fixed: true, value: false, key: "none" };
+    if (raw === "everyone") return { fixed: true, value: true, key: "everyone" };
+    if (raw === "none") return { fixed: true, value: false, key: "none" };
+    if (Array.isArray(raw) && raw.every((value) => typeof value === "string")) {
+      const value = [...new Set(raw.map((item) => item.trim()).filter(Boolean))].sort();
+      return {
+        fixed: true,
+        value,
+        key: value.length ? `only:${JSON.stringify(value)}` : "none",
+      };
+    }
+    return {
+      fixed: true,
+      value: false,
+      key: "invalid",
+      error: "Invalid drop_in_allow. Use default, everyone, none, or a list of person entities.",
+    };
+  };
+
+  const filterVideoCodecSdp = (sdp, codec) => {
+    if (!sdp || codec === "auto") return sdp;
+    const lines = sdp.split("\r\n");
+    const codecPayloads = new Set();
+    for (const line of lines) {
+      const match = line.match(new RegExp(`^a=rtpmap:(\\d+) ${codec}/90000`, "i"));
+      if (match) codecPayloads.add(match[1]);
+    }
+    if (!codecPayloads.size) throw new Error(`${codec} is unavailable`);
+
+    const videoPayloads = new Set(codecPayloads);
+    for (const line of lines) {
+      const match = line.match(/^a=fmtp:(\d+) apt=(\d+)/);
+      if (match && codecPayloads.has(match[2])) videoPayloads.add(match[1]);
+    }
+
+    const videoLineIndex = lines.findIndex((line) => line.startsWith("m=video "));
+    if (videoLineIndex < 0) throw new Error("Video media section is unavailable");
+    const videoFields = lines[videoLineIndex].split(" ");
+    lines[videoLineIndex] = [
+      ...videoFields.slice(0, 3),
+      ...videoFields.slice(3).filter((pt) => videoPayloads.has(pt)),
+    ].join(" ");
+
+    let inVideo = false;
+    return lines.filter((line) => {
+      if (line.startsWith("m=")) inVideo = line.startsWith("m=video ");
+      if (!inVideo) return true;
+      const payload = line.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)/);
+      return !payload || videoPayloads.has(payload[1]);
+    }).join("\r\n");
+  };
 
   // cross-origin-safe top window (pattern from webrtc-babycam)
   const topWindow = (() => {
@@ -283,12 +399,14 @@
   // states: ringing_in | ringing_out | connecting | active | ended
   // ==========================================================================
   class CallSession {
-    constructor(core, { callId, role, media, peer }) {
+    constructor(core, { callId, role, media, peer, videoProfile, localPreview }) {
       this.core = core;             // VideoCallCore (send/sig access)
       this.callId = callId;
       this.role = role;             // 'caller' | 'callee'
       this.media = media;           // 'video' | 'audio'
       this.peer = peer || null;     // EndpointInfo (may arrive later for caller)
+      this.videoProfile = core.resolveVideoProfile(videoProfile);
+      this.localPreview = core.resolveLocalPreview(localPreview);
       this.state = role === "caller" ? "ringing_out" : "ringing_in";
       this.endReason = null;
 
@@ -331,7 +449,8 @@
       const constraints = {
         audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true },
                  autoGainControl: { ideal: true }, channelCount: { ideal: 1 } },
-        video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 },
+        video: wantVideo ? { width: { ideal: this.videoProfile.width },
+                             height: { ideal: this.videoProfile.height },
                              frameRate: { ideal: 30 }, facingMode: { ideal: "user" } } : false,
       };
       const gum = (c) => {
@@ -410,10 +529,34 @@
         // NOTE: 'disconnected' is transient; the stats watchdog catches real death.
       };
       this.localStream.getTracks().forEach((t) => pc.addTrack(t, this.localStream));
+      const videoTransceiver = pc.getTransceivers().find(
+        (t) => t.sender.track?.kind === "video",
+      );
+      if (videoTransceiver?.setCodecPreferences && this.videoProfile.codec !== "auto") {
+        const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
+        const preferred = codecs.filter(
+          (c) => c.mimeType.toLowerCase() === `video/${this.videoProfile.codec}`.toLowerCase(),
+        );
+        if (preferred.length) {
+          videoTransceiver.setCodecPreferences(preferred);
+        }
+      }
       if (this.media === "audio") {
         try { pc.addTransceiver("video", { direction: "recvonly" }); } catch {}
       }
       return pc;
+    }
+
+    async _tuneVideoSender() {
+      const sender = this.pc?.getSenders().find((s) => s.track?.kind === "video");
+      if (!sender || this.videoProfile.bitrate <= 0) return;
+      const parameters = sender.getParameters();
+      for (const encoding of parameters.encodings || []) {
+        encoding.maxBitrate = this.videoProfile.bitrate;
+        encoding.maxFramerate = 30;
+      }
+      parameters.degradationPreference = "maintain-resolution";
+      await sender.setParameters(parameters);
     }
 
     _startWatchdog() {
@@ -437,15 +580,18 @@
     // ---- signaling handlers (driven by VideoCallCore) --------------------
 
     /** caller: server said an endpoint accepted → gUM, offer (SPEC §5.4 step 4) */
-    async onAccepted(peerInfo) {
+    async onAccepted(peerInfo, videoProfile) {
       if (this.state !== "ringing_out") return;
       this.peer = peerInfo;
+      if (videoProfile) this.videoProfile = this.core.resolveVideoProfile(videoProfile);
       this._setState("connecting");
       try {
         await this._getMedia();
         const pc = this._createPc();
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer); // trickle: send immediately, no gather wait
+        const selectedSdp = filterVideoCodecSdp(offer.sdp, this.videoProfile.codec);
+        await pc.setLocalDescription({ type: offer.type, sdp: selectedSdp }); // trickle: send immediately, no gather wait
+        await this._tuneVideoSender();
         await this.core._send("videocall/offer", {
           call_id: this.callId, client_id: this.core.clientId, sdp: pc.localDescription.sdp,
         });
@@ -464,6 +610,7 @@
           call_id: this.callId, client_id: this.core.clientId,
         });
         this.peer = res?.caller || this.peer;
+        if (res?.video_profile) this.videoProfile = this.core.resolveVideoProfile(res.video_profile);
         if (res?.media && res.media !== this.media) {
           this.media = res.media;
           this.camEnabled = this.media === "video";
@@ -503,6 +650,7 @@
         await this._drainCandidates();
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
+        await this._tuneVideoSender();
         await this.core._send("videocall/answer", {
           call_id: this.callId, client_id: this.core.clientId, sdp: pc.localDescription.sdp,
         });
@@ -617,18 +765,27 @@
       this.options = {};
       this.iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
       this.ringTimeout = 30;
+      this.videoDefaults = { ...BUILTIN_VIDEO_DEFAULTS };
+      this.localPreviewDefaults = { ...BUILTIN_LOCAL_PREVIEW_DEFAULTS };
       this.rosterCache = { endpoints: [], areas: [], persons: [] };
       this.session = null;             // the single CallSession (or null)
       this.events = new EventTarget();
       this._handledDeepLinks = new Set();
-      // device-owned drop-in consent (SPEC §5.4a): null=follow default,
-      // []=nobody, [user_id…]=only those callers may drop in HERE
+      this.showDropInControl = false;
+      this.dropInPolicyError = "";
+      this.hasFixedDropInPolicy = false;
+      this._dropInCards = new Map();
+      this._effectiveDropInAllow = null;
+      this._registeredDropInSignature = undefined;
+      // User-selected device consent: null/[] = nobody, bool=everyone/nobody,
+      // list=user IDs. A fixed card policy or disabled master switch overrides it.
       this.dropInAllow = (() => {
         try {
           const v = JSON.parse(safeStorage.get("vcall:dropin_allow") || "null");
-          return Array.isArray(v) ? v : null;
+          return typeof v === "boolean" || Array.isArray(v) ? v : null;
         } catch { return null; }
       })();
+      this._recomputeDropInPolicy(false);
       // The HA frontend is an SPA and the companion app RESUMES it — the deep
       // link must be re-checked on every navigation/foreground, not only at
       // resource load (an iOS Answer tap on a warm app changes the URL without
@@ -647,6 +804,51 @@
       return () => this.events.removeEventListener(type, h);
     }
     _emit(type, detail) { this.events.dispatchEvent(new CustomEvent(type, { detail })); }
+    resolveVideoProfile(overrides) {
+      return normalizeVideoProfile(overrides, this.videoDefaults);
+    }
+    resolveLocalPreview(overrides) {
+      return normalizeLocalPreview(overrides, this.localPreviewDefaults);
+    }
+    registerDropInCard(owner, policy) {
+      this._dropInCards.set(owner, policy);
+      this._recomputeDropInPolicy();
+    }
+    unregisterDropInCard(owner) {
+      this._dropInCards.delete(owner);
+      this._recomputeDropInPolicy();
+    }
+    _recomputeDropInPolicy(register = true) {
+      const fixed = [...this._dropInCards.values()].filter((policy) => policy?.fixed);
+      const invalid = fixed.find((policy) => policy.error);
+      const keys = new Set(fixed.map((policy) => policy.key));
+      const error = invalid?.error || (keys.size > 1
+        ? "Conflicting fixed drop_in_allow values are loaded on this endpoint."
+        : "");
+      const hasFixed = fixed.length > 0;
+      const value = error ? false : hasFixed
+        ? fixed[0].value
+        : this.showDropInControl ? this.dropInAllow : null;
+      const changed = error !== this.dropInPolicyError
+        || hasFixed !== this.hasFixedDropInPolicy
+        || JSON.stringify(value) !== JSON.stringify(this._effectiveDropInAllow);
+      this.dropInPolicyError = error;
+      this.hasFixedDropInPolicy = hasFixed;
+      this._effectiveDropInAllow = value;
+      if (changed) this._emit("drop-in-policy", value);
+      if (register && this.registered
+          && JSON.stringify(value) !== this._registeredDropInSignature) {
+        clearTimeout(this._dropInRegisterTimer);
+        this._dropInRegisterTimer = setTimeout(() => {
+          if (this.session && this.session.state !== "ended") {
+            this._dropInRegisterPending = true;
+            return;
+          }
+          this._dropInRegisterPending = false;
+          this._register().catch(noop);
+        }, 0);
+      }
+    }
 
     async _boot() {
       try {
@@ -679,6 +881,7 @@
       try { await this._unsub?.(); } catch {}
       this._unsub = null;
       const browserModId = safeStorage.get("browser_mod-browser-id") || undefined;
+      const dropInAllow = this._effectiveDropInAllow;
       this._unsub = await this.conn.subscribeMessage(
         (evt) => this._onEvent(evt),
         {
@@ -688,10 +891,12 @@
           ua_hint: uaHint(),
           browser_hint: browserHint(),
           browser_mod_id: browserModId,
-          drop_in_allow: this.dropInAllow,
+          drop_in_allow: dropInAllow,
+          drop_in_policy_fixed: this.hasFixedDropInPolicy,
         },
         { resubscribe: false },
       );
+      this._registeredDropInSignature = JSON.stringify(dropInAllow);
       // TODO(M1): capture the register RESULT (ice_servers/ring_timeout/
       // allow_drop_in) instead of relying on defaults — split
       // register/subscribe or read the command result from the collection.
@@ -699,6 +904,9 @@
       await this.refreshRoster().catch(noop);
       this._emit("status", "registered");
       this._maybeDeepLinkAnswer();
+      if (JSON.stringify(this._effectiveDropInAllow) !== this._registeredDropInSignature) {
+        this._recomputeDropInPolicy();
+      }
     }
 
     async refreshRoster() {
@@ -706,14 +914,14 @@
       return this.rosterCache;
     }
 
-    /** Set THIS device's drop-in consent: null=default, []=nobody, [ids…]=only. */
-    async setDropInAllow(list) {
-      this.dropInAllow = Array.isArray(list) ? list : null;
+    /** Set the user-selected device policy: null=default, bool=all/none, list=only. */
+    async setDropInAllow(value) {
+      this.dropInAllow = typeof value === "boolean" || Array.isArray(value) ? value : null;
       try {
         if (this.dropInAllow === null) localStorage.removeItem("vcall:dropin_allow");
         else safeStorage.set("vcall:dropin_allow", JSON.stringify(this.dropInAllow));
       } catch {}
-      await this._register().catch(noop); // declare the new consent to the server
+      this._recomputeDropInPolicy();
     }
 
     _applyRoster(r) {
@@ -724,7 +932,21 @@
       if (cfg) {
         if (Array.isArray(cfg.ice_servers) && cfg.ice_servers.length) this.iceServers = cfg.ice_servers;
         if (cfg.ring_timeout) this.ringTimeout = cfg.ring_timeout;
-        this.options = { ...this.options, allow_drop_in: cfg.allow_drop_in !== false };
+        if (cfg.video_defaults) this.videoDefaults = normalizeVideoProfile(cfg.video_defaults);
+        if (cfg.local_preview_defaults) {
+          this.localPreviewDefaults = normalizeLocalPreview(cfg.local_preview_defaults);
+        } else if (typeof cfg.mirror_local === "boolean") {
+          this.localPreviewDefaults = normalizeLocalPreview({ mirrored: cfg.mirror_local });
+        }
+        const showDropInControl = cfg.allow_drop_in === true;
+        this.options = {
+          ...this.options,
+          allow_drop_in: cfg.allow_drop_in === true,
+        };
+        if (showDropInControl !== this.showDropInControl) {
+          this.showDropInControl = showDropInControl;
+          this._recomputeDropInPolicy();
+        }
       }
       this._emit("roster", r);
     }
@@ -744,6 +966,7 @@
           }
           this.session = new CallSession(this, {
             callId: evt.call_id, role: "callee", media: evt.media, peer: evt.caller,
+            videoProfile: evt.video_profile,
           });
           this._emit("session", this.session);
           if (evt.drop_in && uaKind() !== "companion-ios") {
@@ -763,7 +986,7 @@
           if (s && s.callId === evt.call_id) s.onRemoteEnd(evt.reason || "ring_cancel");
           break;
         case "accepted":
-          if (s && s.callId === evt.call_id) s.onAccepted(evt.peer);
+          if (s && s.callId === evt.call_id) s.onAccepted(evt.peer, evt.video_profile);
           break;
         case "offer":
           if (s && s.callId === evt.call_id) s.onOffer(evt.sdp);
@@ -785,12 +1008,18 @@
     /** Place a call. target: {type:'endpoint'|'area'|'person'|'mobile'|'all', id}
      *  dropIn: auto-answer on the target (browsers only; phones still ring).
      *  label: human-readable target name for the outgoing-call UI. */
-    async invite(target, media = "video", dropIn = false, label = "", _redial = false) {
+    async invite(
+      target, media = "video", dropIn = false, label = "",
+      videoOverrides = null, localPreview = null, _redial = false,
+    ) {
       if (this.session && this.session.state !== "ended") throw new Error("already in a call");
       if (!_redial) this._redialUsed = false; // user-initiated call resets the budget
-      this._lastInvite = { target, media, dropIn, label };
+      const videoProfile = this.resolveVideoProfile(videoOverrides);
+      this._lastInvite = { target, media, dropIn, label, videoOverrides, localPreview };
       const callId = uuid();
-      this.session = new CallSession(this, { callId, role: "caller", media });
+      this.session = new CallSession(this, {
+        callId, role: "caller", media, videoProfile, localPreview,
+      });
       this.session.targetLabel = label;
       this._emit("session", this.session);
       // call UI is ALWAYS the floating overlay, never constrained to a card
@@ -798,17 +1027,24 @@
       const payload = {
         call_id: callId, caller_client_id: this.clientId, target, media,
         drop_in: !!dropIn,
+        video_profile: videoOverrides || {},
       };
       try {
         try {
-          await this._send("videocall/invite", payload);
+          const res = await this._send("videocall/invite", payload);
+          if (res?.video_profile) {
+            this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
+          }
         } catch (e) {
           // SELF-HEAL: the server may have lost our registration (HA restart,
           // superseded connection) while we still think we're online —
           // re-register and retry once before surfacing a failure.
           if (e?.code !== "not_registered") throw e;
           await this._register();
-          await this._send("videocall/invite", payload);
+          const res = await this._send("videocall/invite", payload);
+          if (res?.video_profile) {
+            this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
+          }
         }
       } catch (e) {
         this.session._teardown("invite failed: " + (e?.message || e?.code || e));
@@ -822,6 +1058,11 @@
         this._emit("session", session); // ended state notification
         // keep the ended session referenced briefly for UI "call ended" display
         setTimeout(() => { if (this.session === session) { this.session = null; this._emit("session", null); } }, 2000);
+      }
+      if (this._dropInRegisterPending
+          || JSON.stringify(this._effectiveDropInAllow) !== this._registeredDropInSignature) {
+        this._dropInRegisterPending = false;
+        this._recomputeDropInPolicy();
       }
       // AUTO-REDIAL (once): Android endpoints waking from doze/Wi-Fi
       // power-save routinely fail the FIRST media path and succeed on the
@@ -839,7 +1080,10 @@
         setTimeout(() => {
           if (this.session && this.session.state !== "ended") return;
           this._emit("status", "connection failed — retrying…");
-          this.invite(li.target, li.media, li.dropIn, li.label, true).catch(noop);
+          this.invite(
+            li.target, li.media, li.dropIn, li.label,
+            li.videoOverrides, li.localPreview, true,
+          ).catch(noop);
         }, 800);
       }
     }
@@ -930,7 +1174,14 @@ button{border:0;border-radius:50%;cursor:pointer;color:#fff;display:flex;flex-di
 .ctrl.hang{background:#d33}
 video{background:#000;border-radius:12px}
 #remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:0}
-#local{position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px));width:22vw;max-width:220px;aspect-ratio:3/4;object-fit:cover;z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
+#local{position:absolute;height:min(29.333vw,293px);aspect-ratio:3/4;object-fit:cover;z-index:2;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.5);cursor:grab;touch-action:none;user-select:none}
+#local.dragging{cursor:grabbing}
+#local.landscape{width:min(29.333vw,293px);height:auto;aspect-ratio:4/3}
+#local.top_left{top:calc(16px + env(safe-area-inset-top,0px));left:calc(16px + env(safe-area-inset-left,0px))}
+#local.top_right{top:calc(16px + env(safe-area-inset-top,0px));right:calc(16px + env(safe-area-inset-right,0px))}
+#local.bottom_left{left:calc(16px + env(safe-area-inset-left,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px))}
+#local.bottom_right{right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(130px + env(safe-area-inset-bottom,0px))}
+#local.mirrored{transform:scaleX(-1)}
 .callui{display:none;position:absolute;inset:0}
 .callui .bar{position:absolute;bottom:calc(26px + env(safe-area-inset-bottom,0px));left:0;right:0;display:flex;justify-content:center;gap:22px;z-index:3;transition:opacity .3s,transform .3s}
 .dur{position:absolute;top:calc(18px + env(safe-area-inset-top,0px));left:0;right:0;text-align:center;opacity:.85;z-index:3;font-size:17px;transition:opacity .3s}
@@ -968,8 +1219,8 @@ video{background:#000;border-radius:12px}
   <div class="sub" id="toastmsg"></div>
 </div>
 <div class="callui" id="callui">
-  <video id="remote" autoplay playsinline></video>
-  <video id="local" autoplay playsinline muted></video>
+  <video id="remote" autoplay playsinline disablepictureinpicture></video>
+  <video id="local" autoplay playsinline muted disablepictureinpicture></video>
   <div class="dur" id="dur"></div>
   <div class="bar">
     <button class="ctrl" id="minb" title="Minimize call"><span>⇲</span><span class="lbl">Minimize</span></button>
@@ -994,6 +1245,9 @@ video{background:#000;border-radius:12px}
       // FaceTime-style chrome: controls fade after 4s in-call; tapping the
       // video brings them back (and taps on the bar itself re-arm the timer).
       const callui = $("callui");
+      const local = $("local");
+      local.addEventListener("pointerdown", (e) => this._startLocalDrag(e));
+      window.addEventListener("resize", () => this._placeDraggedLocal());
       callui.addEventListener("pointerdown", (e) => {
         if (this.classList.contains("mini")) return;
         if (e.target === $("remote") && !callui.classList.contains("chrome-hidden")) {
@@ -1003,6 +1257,59 @@ video{background:#000;border-radius:12px}
           this._armChromeTimer();
         }
       });
+    }
+
+    _startLocalDrag(e) {
+      if (this.classList.contains("mini") || e.button > 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const local = this.shadowRoot.getElementById("local");
+      const callui = this.shadowRoot.getElementById("callui");
+      const start = local.getBoundingClientRect();
+      const parent = callui.getBoundingClientRect();
+      const offsetX = e.clientX - start.left;
+      const offsetY = e.clientY - start.top;
+      local.classList.add("dragging");
+      local.setPointerCapture(e.pointerId);
+      const move = (event) => {
+        const inset = 12;
+        const maxX = Math.max(0, parent.width - local.offsetWidth - inset * 2);
+        const maxY = Math.max(0, parent.height - local.offsetHeight - inset * 2);
+        const x = Math.max(
+          0, Math.min(maxX, event.clientX - parent.left - offsetX - inset),
+        );
+        const y = Math.max(
+          0, Math.min(maxY, event.clientY - parent.top - offsetY - inset),
+        );
+        this._localDragPosition = {
+          x: maxX ? x / maxX : 0,
+          y: maxY ? y / maxY : 0,
+        };
+        this._placeDraggedLocal();
+      };
+      const finish = () => {
+        local.classList.remove("dragging");
+        local.removeEventListener("pointermove", move);
+        local.removeEventListener("pointerup", finish);
+        local.removeEventListener("pointercancel", finish);
+      };
+      local.addEventListener("pointermove", move);
+      local.addEventListener("pointerup", finish);
+      local.addEventListener("pointercancel", finish);
+    }
+
+    _placeDraggedLocal() {
+      if (!this._localDragPosition) return;
+      const local = this.shadowRoot?.getElementById("local");
+      const callui = this.shadowRoot?.getElementById("callui");
+      if (!local || !callui) return;
+      const inset = 12;
+      const maxX = Math.max(0, callui.clientWidth - local.offsetWidth - inset * 2);
+      const maxY = Math.max(0, callui.clientHeight - local.offsetHeight - inset * 2);
+      local.style.left = `${Math.round(inset + this._localDragPosition.x * maxX)}px`;
+      local.style.top = `${Math.round(inset + this._localDragPosition.y * maxY)}px`;
+      local.style.right = "auto";
+      local.style.bottom = "auto";
     }
 
     /** Minimize ↔ restore. Outgoing video is OFF while minimized; its prior
@@ -1123,12 +1430,34 @@ video{background:#000;border-radius:12px}
       this._session = session;
       const $ = (id) => this.shadowRoot.getElementById(id);
       const subs = [];
+      const preview = session.localPreview;
+      const local = $("local");
+      this._localDragPosition = null;
+      local.removeAttribute("style");
+      local.classList.remove(...PREVIEW_POSITIONS, "portrait", "landscape", "mirrored");
+      local.classList.add(preview.position);
+      local.classList.toggle("mirrored", preview.mirrored);
+
+      const refreshLocalAspect = () => {
+        let aspect = preview.aspect;
+        if (aspect === "auto") {
+          const trackSettings = session.localStream?.getVideoTracks()[0]?.getSettings?.() || {};
+          const width = local.videoWidth || trackSettings.width || session.videoProfile.width;
+          const height = local.videoHeight || trackSettings.height || session.videoProfile.height;
+          aspect = width >= height ? "landscape" : "portrait";
+        }
+        local.classList.toggle("landscape", aspect === "landscape");
+        local.classList.toggle("portrait", aspect === "portrait");
+        this._placeDraggedLocal();
+      };
+      local.onresize = refreshLocalAspect;
+      refreshLocalAspect();
 
       // Local PiP: shown ONLY while outgoing video actually flows — camera off
       // or audio-only means NO box at all, just the remote video.
       const refreshLocalPip = () => {
         const hasVideo = !!session.localStream?.getVideoTracks().some((t) => t.readyState === "live");
-        $("local").classList.toggle("hidden", !hasVideo || !session.camEnabled);
+        local.classList.toggle("hidden", !preview.visible || !hasVideo || !session.camEnabled);
       };
       const onState = (e) => {
         const s = e.detail;
@@ -1143,6 +1472,7 @@ video{background:#000;border-radius:12px}
           clearTimeout(this._chromeTimer);
           this.classList.remove("mini");
           this._videoWasOn = false;
+          this._localDragPosition = null;
           this.shadowRoot.getElementById("callui").classList.remove("chrome-hidden");
           // iOS media-session hygiene: fully release the (dead) MediaStreams —
           // video elements holding stale srcObjects keep WKWebView's media
@@ -1171,7 +1501,12 @@ video{background:#000;border-radius:12px}
       // explicit play() after srcObject: iOS WKWebView autoplay is unreliable
       // even with the attribute set (babycam-hardened lesson)
       const playSafe = (el) => { try { el.play?.().catch(noop); } catch {} };
-      const onLocal = (e) => { $("local").srcObject = e.detail; playSafe($("local")); refreshLocalPip(); };
+      const onLocal = (e) => {
+        local.srcObject = e.detail;
+        playSafe(local);
+        refreshLocalAspect();
+        refreshLocalPip();
+      };
       const onRemote = (e) => { $("remote").srcObject = e.detail; playSafe($("remote")); };
       const onControls = () => {
         $("mic").classList.toggle("off", !session.micEnabled);
@@ -1187,7 +1522,11 @@ video{background:#000;border-radius:12px}
       session.events.addEventListener("remotestream", onRemote); subs.push(["remotestream", onRemote]);
       session.events.addEventListener("controls", onControls); subs.push(["controls", onControls]);
       onControls(); // initialize button faces for this session's media/controls
-      this._unbind = () => { subs.forEach(([t, h]) => session.events.removeEventListener(t, h)); this._unbind = null; };
+      this._unbind = () => {
+        subs.forEach(([t, h]) => session.events.removeEventListener(t, h));
+        local.onresize = null;
+        this._unbind = null;
+      };
     }
 
     _startDurTimer() {
@@ -1210,17 +1549,51 @@ video{background:#000;border-radius:12px}
     // floating <videocall-overlay> (on top of every element, never constrained
     // to the card).
 
-    setConfig(config) { this._config = config || {}; }
+    setConfig(config) {
+      this._config = config || {};
+      this._fixedDropInPolicy = fixedDropInPolicyFromConfig(this._config);
+      if (this._booted) {
+        this._registerDropInPolicy();
+        this._renderTitle();
+      }
+    }
     set hass(h) { this._hass = h; if (!this._booted) this._boot(); }
     getCardSize() { return 4; }
     static getConfigElement() { return document.createElement("videocall-card-editor"); }
     static getStubConfig() { return {}; }
 
     connectedCallback() {
-      if (this._booted && !this._subs) this._subscribe();
+      if (this._booted) {
+        this._registerDropInPolicy();
+        if (!this._subs) this._subscribe();
+      }
     }
     disconnectedCallback() {
       this._subs?.forEach((u) => u()); this._subs = null;
+      window.VideoCallCore?.unregisterDropInCard(this);
+    }
+    _isEditorPreview() {
+      for (let node = this; node;) {
+        if (node.tagName === "HUI-CARD-PREVIEW" || node.tagName === "HUI-DIALOG-EDIT-CARD") {
+          return true;
+        }
+        if (node.parentElement) {
+          node = node.parentElement;
+        } else {
+          const root = node.getRootNode?.();
+          node = root instanceof ShadowRoot ? root.host : null;
+        }
+      }
+      return false;
+    }
+    _registerDropInPolicy() {
+      if (this._isEditorPreview()) {
+        window.VideoCallCore.unregisterDropInCard(this);
+        return;
+      }
+      window.VideoCallCore.registerDropInCard(
+        this, this._fixedDropInPolicy || { fixed: false },
+      );
     }
 
     _boot() {
@@ -1252,31 +1625,50 @@ h3{margin:0;font-size:15px}
    default white popup = invisible. */
 .grp select option,.consent select option{background:var(--card-background-color,#1e1e1e);color:var(--primary-text-color,#e1e1e1)}
 .consent label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.drop-error{color:var(--error-color,#db4437);font-size:12px}
 .hidden{display:none!important}
 </style>
 <ha-card>
   <div class="wrap">
-    <h3>Video call</h3>
+    <h3 id="title"></h3>
     <div class="status" id="status"></div>
     <div id="roster"></div>
     <div class="empty hidden" id="empty">No callable endpoints yet — open a dashboard on another device.</div>
     <div class="consent" id="consent">
       <span>⚡ Drop-in on this device:</span>
       <select id="cmode">
-        <option value="default">Default</option>
+        <option value="everyone">Everyone</option>
         <option value="none">No one</option>
         <option value="custom">Only…</option>
       </select>
       <span id="cpeople" class="hidden"></span>
     </div>
+    <div class="drop-error hidden" id="drop-error"></div>
   </div>
 </ha-card>`;
+      this._renderTitle();
       this._buildRoster();
+      this._registerDropInPolicy();
       this._buildConsent();
       this._subscribe();
       window.VideoCallCore.refreshRoster().catch(noop);
       this._renderRoster();
       if (window.VideoCallCore.session) this._onSession(window.VideoCallCore.session);
+    }
+
+    _renderTitle() {
+      const value = typeof this._config?.title === "string" ? this._config.title : "Video call";
+      let title = this.shadowRoot?.getElementById("title");
+      if (value === "") {
+        title?.remove();
+        return;
+      }
+      if (!title) {
+        title = document.createElement("h3");
+        title.id = "title";
+        this.shadowRoot?.getElementById("status")?.before(title);
+      }
+      title.textContent = value;
     }
 
     // "Drop-in on this device" — device-owned consent (SPEC §5.4a). Stored in
@@ -1286,13 +1678,11 @@ h3{margin:0;font-size:15px}
       const core = window.VideoCallCore;
       const $ = (id) => this.shadowRoot.getElementById(id);
       const cmode = $("cmode"), cpeople = $("cpeople");
-      const cur = core.dropInAllow;
-      cmode.value = cur === null ? "default" : cur.length === 0 ? "none" : "custom";
-      cpeople.classList.toggle("hidden", cmode.value !== "custom");
+      this._syncConsentInputs();
 
       const apply = () => {
-        if (cmode.value === "default") core.setDropInAllow(null);
-        else if (cmode.value === "none") core.setDropInAllow([]);
+        if (cmode.value === "everyone") core.setDropInAllow(true);
+        else if (cmode.value === "none") core.setDropInAllow(false);
         else {
           const ids = [...cpeople.querySelectorAll("input:checked")].map((i) => i.value);
           core.setDropInAllow(ids);
@@ -1305,6 +1695,38 @@ h3{margin:0;font-size:15px}
       };
       this._applyConsent = apply;
       this._renderConsentPeople();
+      this._renderDropInPolicy();
+    }
+
+    _syncConsentInputs() {
+      const core = window.VideoCallCore;
+      const cmode = this.shadowRoot?.getElementById("cmode");
+      const cpeople = this.shadowRoot?.getElementById("cpeople");
+      if (!cmode || !cpeople) return;
+      const cur = core.dropInAllow;
+      cmode.value = cur === true ? "everyone"
+        : cur === null || cur === false || cur.length === 0 ? "none" : "custom";
+      cpeople.classList.toggle("hidden", cmode.value !== "custom");
+    }
+
+    _renderDropInPolicy() {
+      const core = window.VideoCallCore;
+      const consent = this.shadowRoot?.getElementById("consent");
+      const error = this.shadowRoot?.getElementById("drop-error");
+      if (!consent || !error) return;
+      const preview = this._isEditorPreview();
+      const message = this._fixedDropInPolicy?.error
+        || (preview ? "" : core.dropInPolicyError);
+      error.textContent = message;
+      error.classList.toggle("hidden", !message);
+      consent.classList.toggle(
+        "hidden",
+        !!message || this._fixedDropInPolicy?.fixed
+          || core.hasFixedDropInPolicy || !core.showDropInControl,
+      );
+      if (!message && !core.hasFixedDropInPolicy && core.showDropInControl) {
+        this._syncConsentInputs();
+      }
     }
 
     _renderConsentPeople() {
@@ -1315,7 +1737,7 @@ h3{margin:0;font-size:15px}
       const sig = persons.map((p) => p.user_id).join(",");
       if (sig === this._consentSig) return; // keep checkboxes stable mid-tap
       this._consentSig = sig;
-      const checked = new Set(core.dropInAllow || []);
+      const checked = new Set(Array.isArray(core.dropInAllow) ? core.dropInAllow : []);
       cpeople.innerHTML = "";
       persons.forEach((p) => {
         const lab = document.createElement("label");
@@ -1331,7 +1753,11 @@ h3{margin:0;font-size:15px}
     _subscribe() {
       const core = window.VideoCallCore;
       this._subs = [
-        core.on("roster", () => this._renderRoster()),
+        core.on("roster", () => {
+          this._renderRoster();
+          this._renderDropInPolicy();
+        }),
+        core.on("drop-in-policy", () => this._renderDropInPolicy()),
         core.on("session", (s) => this._onSession(s)),
         core.on("status", (s) => { if (s !== "registered") this._status(String(s)); }),
       ];
@@ -1362,7 +1788,11 @@ h3{margin:0;font-size:15px}
     // touchstart and click (the "have to tap twice" bug).
     _buildRoster() {
       const host = this.shadowRoot.getElementById("roster");
-      const hide = this._config?.hide_roster_sections || [];
+      const allSections = ["persons", "areas", "devices"];
+      const hiddenSections = this._config?.hide_roster_sections || [];
+      const sections = Array.isArray(this._config?.sections)
+        ? this._config.sections
+        : allSections.filter((key) => !hiddenSections.includes(key));
       this._groups = {};
       // Native <select> dropdowns (the Android "empty dropdown" was a CSS
       // min-width collapse, not a WebView rendering bug). The group label is
@@ -1370,7 +1800,7 @@ h3{margin:0;font-size:15px}
       // renders the collapsed select empty when the selected option is
       // hidden).
       for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"]]) {
-        if (hide.includes(key)) continue;
+        if (!sections.includes(key)) continue;
         const grp = document.createElement("div"); grp.className = "grp hidden";
         const sel = document.createElement("select");
         const g = (this._groups[key] = { grp, sel, options: [], _sig: "", placeholder: label });
@@ -1386,7 +1816,11 @@ h3{margin:0;font-size:15px}
           b.onclick = () => {
             const o = selected();
             if (!o) return;
-            window.VideoCallCore.invite(o.target, media, dropIn, o.plainLabel)
+            window.VideoCallCore.invite(
+              o.target, media, dropIn, o.plainLabel,
+              videoOverridesFromConfig(this._config),
+              localPreviewOverridesFromConfig(this._config),
+            )
               .catch((e) => this._status("Call failed: " + (e?.message || e?.code || e)));
           };
           return b;
@@ -1435,6 +1869,7 @@ h3{margin:0;font-size:15px}
       const busy = !!(core.session && core.session.state !== "ended");
       const o = g.selected?.(); // null while the placeholder is showing
       g.bVideo.disabled = g.bAudio.disabled = busy || !o?.callable;
+      g.bDrop.classList.toggle("hidden", core.options.allow_drop_in !== true);
       g.bDrop.disabled = busy || !o?.callable || !o?.dropInOk;
     }
 
@@ -1521,7 +1956,11 @@ button[disabled]{opacity:.35;cursor:default}
       this.shadowRoot.getElementById("btn").onclick = () => {
         if (this._picker) { this._openPicker(name); return; }
         window.VideoCallCore
-          .invite(this._target, c.media || "video", !!c.drop_in, name)
+          .invite(
+            this._target, c.media || "video", !!c.drop_in, name,
+            videoOverridesFromConfig(c),
+            localPreviewOverridesFromConfig(c),
+          )
           .catch((e) => console.warn("[videocall-button] call failed:", e?.message || e?.code || e));
       };
       this._subscribe();
@@ -1537,7 +1976,11 @@ button[disabled]{opacity:.35;cursor:default}
         c.sections || ["persons", "areas", "devices"],
         (o) => {
           window.VideoCallCore
-            .invite(o.target, c.media || "video", !!c.drop_in && o.dropInOk, o.plainLabel)
+            .invite(
+              o.target, c.media || "video", !!c.drop_in && o.dropInOk, o.plainLabel,
+              videoOverridesFromConfig(c),
+              localPreviewOverridesFromConfig(c),
+            )
             .catch((e) => console.warn("[videocall-button] call failed:", e?.message || e?.code || e));
         },
       );
@@ -1553,39 +1996,268 @@ button[disabled]{opacity:.35;cursor:default}
     }
   }
 
-  class VideocallButtonEditor extends HTMLElement {
+  class VideocallEditorBase extends HTMLElement {
     setConfig(config) { this._config = { ...config }; this._render(); }
-    set hass(h) {}
-    _render() {
-      if (!this._root) this._root = this.attachShadow({ mode: "open" });
-      this._root.innerHTML = `
-<div style="padding:8px;font:13px system-ui">
-  <p>One-tap call button. Fixed target (one of), or NO target = tap opens a picker:</p>
-  <pre>person: person.mark      # or
-area: kitchen            # area_id
-device: &lt;client_id&gt;      # endpoint serial number
-mobile: mobile_app_x     # notify service
-
-sections: [persons, areas, devices]  # picker groups
-name: "Call Mark"        # optional
-media: video | audio
-drop_in: true            # auto-answer (browsers only)
-height: 96               # button height (px) — grow the button
-icon_height: 40          # glyph size (px), like button card icon_height</pre>
-</div>`;
+    set hass(h) {
+      this._hass = h;
+      const selector = this._root?.querySelector("[data-drop-person-selector]");
+      if (selector) selector.hass = h;
+    }
+    connectedCallback() {
+      if (!this._rosterUnsub && window.VideoCallCore) {
+        this._inheritedDefaultsSignature = this._getInheritedDefaultsSignature();
+        this._rosterUnsub = window.VideoCallCore.on("roster", () => {
+          const signature = this._getInheritedDefaultsSignature();
+          if (signature === this._inheritedDefaultsSignature) return;
+          this._inheritedDefaultsSignature = signature;
+          if (this._config) this._render();
+        });
+      }
+    }
+    disconnectedCallback() {
+      this._rosterUnsub?.();
+      this._rosterUnsub = null;
+    }
+    _getInheritedDefaultsSignature() {
+      const defaults = window.VideoCallCore?.videoDefaults || BUILTIN_VIDEO_DEFAULTS;
+      const preview = window.VideoCallCore?.localPreviewDefaults || BUILTIN_LOCAL_PREVIEW_DEFAULTS;
+      const dropInEnabled = window.VideoCallCore?.options?.allow_drop_in === true;
+      const people = (window.VideoCallCore?.rosterCache?.persons || [])
+        .map((person) => person.entity_id).sort().join(",");
+      return `${defaults.codec}|${defaults.width}|${defaults.height}|${defaults.bitrate}|${preview.visible}|${preview.aspect}|${preview.position}|${preview.mirrored}|${dropInEnabled}|${people}`;
+    }
+    _change(key, value) {
+      const next = { ...this._config };
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+      this._replace(next);
+    }
+    _replace(next) {
+      this._config = next;
+      this.dispatchEvent(new CustomEvent("config-changed", {
+        detail: { config: next }, bubbles: true, composed: true,
+      }));
+      this._render();
+    }
+    _mediaHtml() {
+      const c = this._config || {};
+      const defaults = window.VideoCallCore?.videoDefaults || BUILTIN_VIDEO_DEFAULTS;
+      const inheritedBitrate = defaults.bitrate > 0
+        ? `${defaults.bitrate / 1_000_000} Mbps`
+        : "browser managed";
+      const codec = VIDEO_CODECS.includes(c.video_codec) ? c.video_codec : "inherit";
+      const options = ["inherit", ...VIDEO_CODECS].map(
+        (v) => `<option value="${v}"${v === codec ? " selected" : ""}>${v === "inherit" ? `Inherit (${defaults.codec})` : v}</option>`,
+      ).join("");
+      return `
+<fieldset>
+  <legend>Video overrides for calls started from this card</legend>
+  <div class="pair">
+    <label>Codec<select data-media="video_codec">${options}</select></label>
+    <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0" max="100" step="0.1" value="${c.video_bitrate === 0 ? "0" : c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit (${inheritedBitrate})"></label>
+  </div>
+  <div class="pair">
+    <label>Width (px)<input data-media="video_width" type="number" min="160" max="7680" step="1" value="${c.video_width ?? ""}" placeholder="Inherit (${defaults.width})"></label>
+    <label>Height (px)<input data-media="video_height" type="number" min="120" max="4320" step="1" value="${c.video_height ?? ""}" placeholder="Inherit (${defaults.height})"></label>
+  </div>
+</fieldset>`;
+    }
+    _previewHtml() {
+      const c = this._config || {};
+      const preview = window.VideoCallCore?.localPreviewDefaults || BUILTIN_LOCAL_PREVIEW_DEFAULTS;
+      const visible = typeof c.show_local_preview === "boolean" ? String(c.show_local_preview) : "inherit";
+      const aspect = PREVIEW_ASPECTS.includes(c.local_preview_aspect) ? c.local_preview_aspect : "inherit";
+      const position = PREVIEW_POSITIONS.includes(c.local_preview_position) ? c.local_preview_position : "inherit";
+      const mirror = typeof c.mirror_local === "boolean" ? String(c.mirror_local) : "inherit";
+      const mirrorOptions = [
+        ["inherit", `Inherit (${preview.mirrored ? "mirrored" : "not mirrored"})`],
+        ["true", "Mirrored"],
+        ["false", "Not mirrored"],
+      ].map(([v, label]) => `<option value="${v}"${v === mirror ? " selected" : ""}>${label}</option>`).join("");
+      const visibleOptions = [
+        ["inherit", `Inherit (${preview.visible ? "visible" : "hidden"})`],
+        ["true", "Visible"],
+        ["false", "Hidden"],
+      ].map(([v, label]) => `<option value="${v}"${v === visible ? " selected" : ""}>${label}</option>`).join("");
+      const aspectOptions = [
+        ["inherit", `Inherit (${preview.aspect})`],
+        ["auto", "Auto"],
+        ["portrait", "Portrait"],
+        ["landscape", "Landscape"],
+      ].map(([v, label]) => `<option value="${v}"${v === aspect ? " selected" : ""}>${label}</option>`).join("");
+      const positionLabel = (v) => v.replace("_", " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+      const positionOptions = ["inherit", ...PREVIEW_POSITIONS].map((v) => {
+        const label = v === "inherit"
+          ? `Inherit (${positionLabel(preview.position)})` : positionLabel(v);
+        return `<option value="${v}"${v === position ? " selected" : ""}>${label}</option>`;
+      }).join("");
+      return `
+<fieldset>
+  <legend>Self-preview overrides</legend>
+  <div class="pair">
+    <label>Self-preview<select data-media="show_local_preview">${visibleOptions}</select></label>
+    <label>Aspect<select data-media="local_preview_aspect">${aspectOptions}</select></label>
+  </div>
+  <div class="pair">
+    <label>Starting position<select data-media="local_preview_position">${positionOptions}</select></label>
+    <label>Mirror<select data-media="mirror_local">${mirrorOptions}</select></label>
+  </div>
+</fieldset>`;
+    }
+    _dropInHtml() {
+      if (window.VideoCallCore?.options?.allow_drop_in !== true) {
+        return `
+<fieldset>
+  <legend>Drop-in permission on this endpoint</legend>
+  <small>Drop-in disabled globally.</small>
+</fieldset>`;
+      }
+      const c = this._config || {};
+      const hasPolicy = Object.prototype.hasOwnProperty.call(c, "drop_in_allow");
+      const policy = !hasPolicy ? "user"
+        : Array.isArray(c.drop_in_allow) ? "specific"
+        : c.drop_in_allow === "default" ? "none"
+        : ["everyone", "none"].includes(c.drop_in_allow)
+          ? c.drop_in_allow : "invalid";
+      const options = [
+        ["user", "User configurable"],
+        ["everyone", "Everyone"],
+        ["none", "No one"],
+        ["specific", "Only selected people"],
+      ];
+      if (policy === "invalid") options.push(["invalid", "Invalid YAML value"]);
+      const optionHtml = options.map(
+        ([value, label]) => `<option value="${value}"${value === policy ? " selected" : ""}>${label}</option>`,
+      ).join("");
+      return `
+<fieldset>
+  <legend>Drop-in permission on this endpoint</legend>
+  <label>Policy<select data-drop-policy>${optionHtml}</select></label>
+  <div class="roster-options${policy === "specific" ? "" : " hidden"}" data-drop-people>
+    <ha-selector data-drop-person-selector></ha-selector>
+  </div>
+</fieldset>`;
+    }
+    _style() {
+      return `<style>
+:host{display:block}
+.editor{padding:12px;font:14px system-ui;color:var(--primary-text-color)}
+fieldset{border:1px solid var(--divider-color);border-radius:10px;margin:10px 0;padding:12px}
+legend{font-weight:600;padding:0 5px}
+label{display:flex;flex-direction:column;gap:5px;margin:10px 0}
+.roster-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+label.check{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;gap:8px;margin:0;padding:10px;border:1px solid var(--divider-color);border-radius:8px;cursor:pointer}
+label.check input[type="checkbox"]{width:18px;height:18px;margin:0;padding:0;accent-color:var(--primary-color)}
+input:not([type="checkbox"]),select{box-sizing:border-box;width:100%;padding:9px;border:1px solid var(--divider-color);border-radius:6px;background:var(--card-background-color);color:var(--primary-text-color)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:420px){.roster-options{grid-template-columns:1fr}}
+.hidden{display:none!important}
+small{display:block;color:var(--secondary-text-color);line-height:1.4}
+pre{white-space:pre-wrap;background:var(--secondary-background-color);padding:8px;border-radius:6px}
+</style>`;
+    }
+    _wireMedia() {
+      this._root.querySelectorAll("[data-media]").forEach((el) => {
+        el.onchange = () => {
+          const key = el.dataset.media;
+          if (key === "video_codec") {
+            this._change(key, el.value === "inherit" ? undefined : el.value);
+          } else if (key === "mirror_local" || key === "show_local_preview") {
+            this._change(key, el.value === "inherit" ? undefined : el.value === "true");
+          } else if (key === "local_preview_aspect" || key === "local_preview_position") {
+            this._change(key, el.value === "inherit" ? undefined : el.value);
+          } else {
+            const configKey = key === "video_bitrate_mbps" ? "video_bitrate" : key;
+            const value = el.value === "" ? undefined : Number(el.value);
+            this._change(configKey, value === undefined ? undefined
+              : key === "video_bitrate_mbps" ? Math.round(value * 1_000_000) : Math.round(value));
+          }
+        };
+      });
+    }
+    _wireDropIn() {
+      const policy = this._root.querySelector("[data-drop-policy]");
+      if (!policy) return;
+      policy.onchange = () => {
+        if (policy.value === "user") this._change("drop_in_allow", undefined);
+        else if (policy.value === "specific") {
+          this._change(
+            "drop_in_allow",
+            Array.isArray(this._config?.drop_in_allow) ? this._config.drop_in_allow : [],
+          );
+        } else if (policy.value !== "invalid") {
+          this._change("drop_in_allow", policy.value);
+        }
+      };
+      const selector = this._root.querySelector("[data-drop-person-selector]");
+      selector.hass = this._hass;
+      selector.selector = { entity: { domain: "person", multiple: true } };
+      selector.value = Array.isArray(this._config?.drop_in_allow)
+        ? this._config.drop_in_allow : [];
+      selector.label = "Allowed people";
+      selector.addEventListener("value-changed", (event) => {
+        this._change("drop_in_allow", event.detail.value || []);
+      });
     }
   }
 
-  class VideocallCardEditor extends HTMLElement {
-    setConfig(config) { this._config = { ...config }; this._render(); }
-    set hass(h) {}
+  class VideocallButtonEditor extends VideocallEditorBase {
     _render() {
       if (!this._root) this._root = this.attachShadow({ mode: "open" });
-      this._root.innerHTML = `
-<div style="padding:8px;font:13px system-ui">
-  <p>No required options. Optional YAML:</p>
-  <pre>hide_roster_sections: [persons, areas, devices]</pre>
+      this._root.innerHTML = `${this._style()}<div class="editor">
+${this._mediaHtml()}
+${this._previewHtml()}
+<p>Configure the target and button layout in YAML:</p>
+<pre>person: person.mark      # or area / device / mobile
+sections: [persons, areas, devices]  # picker groups
+name: "Call Mark"
+media: video | audio
+drop_in: true
+height: 96
+icon_height: 40</pre>
 </div>`;
+      this._wireMedia();
+    }
+  }
+
+  class VideocallCardEditor extends VideocallEditorBase {
+    _render() {
+      if (!this._root) this._root = this.attachShadow({ mode: "open" });
+      const allSections = ["persons", "areas", "devices"];
+      const hiddenSections = new Set(this._config?.hide_roster_sections || []);
+      const visible = new Set(Array.isArray(this._config?.sections)
+        ? this._config.sections
+        : allSections.filter((key) => !hiddenSections.has(key)));
+      const roster = [["persons", "People"], ["areas", "Areas"], ["devices", "Devices"]]
+        .map(([key, label]) => `<label class="check"><input data-roster="${key}" type="checkbox"${visible.has(key) ? " checked" : ""}>${label}</label>`)
+        .join("");
+      this._root.innerHTML = `${this._style()}<div class="editor">
+<fieldset><legend>Card</legend><label>Title<input data-card-title type="text"></label></fieldset>
+<fieldset><legend>Visible roster sections</legend><div class="roster-options">${roster}</div></fieldset>
+${this._dropInHtml()}
+${this._mediaHtml()}
+${this._previewHtml()}
+</div>`;
+      const title = this._root.querySelector("[data-card-title]");
+      title.value = typeof this._config?.title === "string" ? this._config.title : "Video call";
+      title.onchange = () => this._change("title", title.value);
+      this._root.querySelectorAll("[data-roster]").forEach((el) => {
+        el.onchange = () => {
+          const nextVisible = new Set(Array.isArray(this._config?.sections)
+            ? this._config.sections
+            : allSections.filter((key) => !hiddenSections.has(key)));
+          if (el.checked) nextVisible.add(el.dataset.roster);
+          else nextVisible.delete(el.dataset.roster);
+          const next = {
+            ...this._config,
+            sections: allSections.filter((key) => nextVisible.has(key)),
+          };
+          delete next.hide_roster_sections;
+          this._replace(next);
+        };
+      });
+      this._wireDropIn();
+      this._wireMedia();
     }
   }
 

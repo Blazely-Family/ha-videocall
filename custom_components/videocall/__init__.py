@@ -19,19 +19,35 @@ from .const import (
     DEFAULT_ALLOW_DROP_IN,
     DEFAULT_ANSWER_DASHBOARD,
     DEFAULT_ICE_SERVERS,
+    DEFAULT_LOCAL_PREVIEW_ASPECT,
+    DEFAULT_LOCAL_PREVIEW_POSITION,
+    DEFAULT_MIRROR_LOCAL,
     DEFAULT_RING_TIMEOUT,
+    DEFAULT_SHOW_LOCAL_PREVIEW,
     DEFAULT_TURN_STUN,
+    DEFAULT_VIDEO_BITRATE,
+    DEFAULT_VIDEO_CODEC,
+    DEFAULT_VIDEO_HEIGHT,
+    DEFAULT_VIDEO_WIDTH,
     DOMAIN,
     ENDED_CALL_LOG_SIZE,
     OPT_ALLOW_DROP_IN,
     OPT_ANSWER_DASHBOARD,
     OPT_ICE_SERVERS,
+    OPT_LOCAL_PREVIEW_ASPECT,
+    OPT_LOCAL_PREVIEW_POSITION,
+    OPT_MIRROR_LOCAL,
     OPT_RING_TIMEOUT,
+    OPT_SHOW_LOCAL_PREVIEW,
     OPT_TURN_CREDENTIAL,
     OPT_TURN_HOST,
     OPT_TURN_LAN_HOST,
     OPT_TURN_STUN,
     OPT_TURN_USERNAME,
+    OPT_VIDEO_BITRATE,
+    OPT_VIDEO_CODEC,
+    OPT_VIDEO_HEIGHT,
+    OPT_VIDEO_WIDTH,
 )
 from .frontend import async_register_frontend
 from .mobile import MobileRinger
@@ -136,21 +152,66 @@ class VideocallData:
     def allow_drop_in(self) -> bool:
         return bool(self.entry.options.get(OPT_ALLOW_DROP_IN, DEFAULT_ALLOW_DROP_IN))
 
+    @property
+    def video_defaults(self) -> dict:
+        opts = self.entry.options
+        return {
+            "codec": opts.get(OPT_VIDEO_CODEC, DEFAULT_VIDEO_CODEC),
+            "width": int(opts.get(OPT_VIDEO_WIDTH, DEFAULT_VIDEO_WIDTH)),
+            "height": int(opts.get(OPT_VIDEO_HEIGHT, DEFAULT_VIDEO_HEIGHT)),
+            "bitrate": int(opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE)),
+        }
+
+    @property
+    def mirror_local(self) -> bool:
+        return bool(self.entry.options.get(OPT_MIRROR_LOCAL, DEFAULT_MIRROR_LOCAL))
+
+    @property
+    def local_preview_defaults(self) -> dict:
+        opts = self.entry.options
+        return {
+            "visible": bool(
+                opts.get(OPT_SHOW_LOCAL_PREVIEW, DEFAULT_SHOW_LOCAL_PREVIEW)
+            ),
+            "aspect": opts.get(
+                OPT_LOCAL_PREVIEW_ASPECT, DEFAULT_LOCAL_PREVIEW_ASPECT
+            ),
+            "position": opts.get(
+                OPT_LOCAL_PREVIEW_POSITION, DEFAULT_LOCAL_PREVIEW_POSITION
+            ),
+            "mirrored": self.mirror_local,
+        }
+
+    def resolve_video_profile(self, overrides: dict | None) -> dict:
+        profile = self.video_defaults
+        if overrides:
+            profile.update(overrides)
+        return profile
+
     def drop_in_allowed(self, target: Endpoint, caller: Endpoint) -> bool:
         """Per-endpoint drop-in consent (SPEC §5.4a) — DEVICE-OWNED.
 
         Each endpoint declares its own allowed callers at registration (set
         via the videocall-card ON that device; household trust model — this
-        is deliberately not central/high-security config). None = follow the
-        global allow_drop_in default; [] = nobody; a non-empty list admits
-        ONLY those users (user_id or user name).
+        is deliberately not central/high-security config). The integration's
+        allow_drop_in option is a master switch. When enabled, None or [] =
+        nobody and a non-empty list admits ONLY those users.
         """
+        if not self.allow_drop_in:
+            return False
         allow = target.drop_in_allow
         if allow is None:
-            return self.allow_drop_in
+            return False
+        if isinstance(allow, bool):
+            return allow
         if not allow:
             return False
         ids = {str(a).lower() for a in allow}
+        for value in allow:
+            state = self.hass.states.get(str(value))
+            if state and state.domain == "person":
+                if user_id := state.attributes.get("user_id"):
+                    ids.add(str(user_id).lower())
         return bool(
             (caller.user_id and caller.user_id.lower() in ids)
             or (caller.user_name and caller.user_name.lower() in ids)
