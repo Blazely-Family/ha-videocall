@@ -331,7 +331,7 @@
       const constraints = {
         audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true },
                  autoGainControl: { ideal: true }, channelCount: { ideal: 1 } },
-        video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 },
+        video: wantVideo ? { width: { ideal: 2560 }, height: { ideal: 1600 },
                              frameRate: { ideal: 30 }, facingMode: { ideal: "user" } } : false,
       };
       const gum = (c) => {
@@ -410,10 +410,32 @@
         // NOTE: 'disconnected' is transient; the stats watchdog catches real death.
       };
       this.localStream.getTracks().forEach((t) => pc.addTrack(t, this.localStream));
+      const videoTransceiver = pc.getTransceivers().find(
+        (t) => t.sender.track?.kind === "video",
+      );
+      if (videoTransceiver?.setCodecPreferences) {
+        const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
+        const h264 = codecs.filter((c) => c.mimeType.toLowerCase() === "video/h264");
+        if (h264.length) {
+          videoTransceiver.setCodecPreferences(h264);
+        }
+      }
       if (this.media === "audio") {
         try { pc.addTransceiver("video", { direction: "recvonly" }); } catch {}
       }
       return pc;
+    }
+
+    async _tuneVideoSender() {
+      const sender = this.pc?.getSenders().find((s) => s.track?.kind === "video");
+      if (!sender) return;
+      const parameters = sender.getParameters();
+      for (const encoding of parameters.encodings || []) {
+        encoding.maxBitrate = 8_000_000;
+        encoding.maxFramerate = 30;
+      }
+      parameters.degradationPreference = "maintain-resolution";
+      await sender.setParameters(parameters);
     }
 
     _startWatchdog() {
@@ -445,7 +467,36 @@
         await this._getMedia();
         const pc = this._createPc();
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer); // trickle: send immediately, no gather wait
+        const lines = offer.sdp.split("\r\n");
+        const h264Payloads = new Set();
+        for (const line of lines) {
+          const match = line.match(/^a=rtpmap:(\d+) H264\/90000/i);
+          if (match) h264Payloads.add(match[1]);
+        }
+        if (!h264Payloads.size) throw new Error("H264 is unavailable");
+
+        const videoPayloads = new Set(h264Payloads);
+        for (const line of lines) {
+          const match = line.match(/^a=fmtp:(\d+) apt=(\d+)/);
+          if (match && h264Payloads.has(match[2])) videoPayloads.add(match[1]);
+        }
+
+        const videoLineIndex = lines.findIndex((line) => line.startsWith("m=video "));
+        const videoFields = lines[videoLineIndex].split(" ");
+        lines[videoLineIndex] = [
+          ...videoFields.slice(0, 3),
+          ...videoFields.slice(3).filter((pt) => videoPayloads.has(pt)),
+        ].join(" ");
+
+        let inVideo = false;
+        const h264Sdp = lines.filter((line) => {
+          if (line.startsWith("m=")) inVideo = line.startsWith("m=video ");
+          if (!inVideo) return true;
+          const payload = line.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)/);
+          return !payload || videoPayloads.has(payload[1]);
+        }).join("\r\n");
+        await pc.setLocalDescription({ type: offer.type, sdp: h264Sdp }); // trickle: send immediately, no gather wait
+        await this._tuneVideoSender();
         await this.core._send("videocall/offer", {
           call_id: this.callId, client_id: this.core.clientId, sdp: pc.localDescription.sdp,
         });
@@ -503,6 +554,7 @@
         await this._drainCandidates();
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
+        await this._tuneVideoSender();
         await this.core._send("videocall/answer", {
           call_id: this.callId, client_id: this.core.clientId, sdp: pc.localDescription.sdp,
         });
