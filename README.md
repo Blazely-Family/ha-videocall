@@ -111,7 +111,7 @@ The precedence is initiating-card override, integration default, then built-in
 fallback. Codec, resolution, and bitrate are attached to the initiated call so
 both peers use the same profile. `mirror_local` affects only the initiating
 endpoint's self-preview; an answering endpoint uses its own integration
-default. The transmitted and remote video are never mirrored.
+default.
 
 `sections` is the positive list of roster groups to display. The older
 `hide_roster_sections` YAML option remains supported for compatibility, but

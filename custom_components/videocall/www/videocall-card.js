@@ -1752,7 +1752,7 @@ button[disabled]{opacity:.35;cursor:default}
   </div>
   <label>Maximum bitrate (Mbps)<input data-media="video_bitrate_mbps" type="number" min="0" max="100" step="0.1" value="${c.video_bitrate === 0 ? "0" : c.video_bitrate ? c.video_bitrate / 1_000_000 : ""}" placeholder="Inherit (${inheritedBitrate})"></label>
   <label>Local self-preview<select data-media="mirror_local">${mirrorOptions}</select></label>
-  <small>Codec, resolution and bitrate apply to both peers for this call. Mirroring is local only. YAML stores <code>video_bitrate</code> in bits per second; 0 keeps browser sender defaults.</small>
+  <small>Overrides apply to calls started from this card. YAML stores <code>video_bitrate</code> in bits per second.</small>
 </fieldset>`;
     }
     _style() {
