@@ -120,8 +120,13 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="settings", data_schema=schema)
 
     async def async_step_media(self, user_input=None):
+        errors = {}
         if user_input is not None:
-            return self._save(user_input)
+            bitrate = user_input[OPT_VIDEO_BITRATE]
+            if bitrate != 0 and bitrate < 100_000:
+                errors[OPT_VIDEO_BITRATE] = "bitrate_too_low"
+            else:
+                return self._save(user_input)
 
         opts = self.config_entry.options
         schema = vol.Schema(
@@ -141,14 +146,16 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     OPT_VIDEO_BITRATE,
                     default=opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE),
-                ): vol.Any(0, vol.All(int, vol.Range(min=100_000, max=100_000_000))),
+                ): vol.All(int, vol.Range(min=0, max=100_000_000)),
                 vol.Optional(
                     OPT_MIRROR_LOCAL,
                     default=opts.get(OPT_MIRROR_LOCAL, DEFAULT_MIRROR_LOCAL),
                 ): bool,
             }
         )
-        return self.async_show_form(step_id="media", data_schema=schema)
+        return self.async_show_form(
+            step_id="media", data_schema=schema, errors=errors
+        )
 
     async def async_step_advanced(self, user_input=None):
         # Raw-JSON overrides / troubleshooting only — most people never touch

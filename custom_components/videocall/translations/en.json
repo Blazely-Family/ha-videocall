@@ -66,7 +66,8 @@
       }
     },
     "error": {
-      "invalid_json": "Not valid JSON"
+      "invalid_json": "Not valid JSON",
+      "bitrate_too_low": "Use 0 for browser-managed bitrate, or at least 100000 bits per second"
     },
     "abort": {
       "pruned": "Removed {count} offline endpoint(s). Online devices were not touched."
