@@ -97,8 +97,9 @@ editor and in YAML:
 
 ```yaml
 type: custom:videocall-card
-hide_roster_sections:
-  - devices
+sections:
+  - persons
+  - areas
 video_codec: H264       # auto, H264, VP8, VP9, or AV1
 video_width: 1920
 video_height: 1080
@@ -111,6 +112,10 @@ fallback. Codec, resolution, and bitrate are attached to the initiated call so
 both peers use the same profile. `mirror_local` affects only the initiating
 endpoint's self-preview; an answering endpoint uses its own integration
 default. The transmitted and remote video are never mirrored.
+
+`sections` is the positive list of roster groups to display. The older
+`hide_roster_sections` YAML option remains supported for compatibility, but
+the visual editor writes only `sections`.
 
 ## Calls beyond your LAN (TURN)
 

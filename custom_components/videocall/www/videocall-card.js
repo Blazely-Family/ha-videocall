@@ -1482,7 +1482,11 @@ h3{margin:0;font-size:15px}
     // touchstart and click (the "have to tap twice" bug).
     _buildRoster() {
       const host = this.shadowRoot.getElementById("roster");
-      const hide = this._config?.hide_roster_sections || [];
+      const allSections = ["persons", "areas", "devices"];
+      const legacyHidden = this._config?.hide_roster_sections || [];
+      const sections = Array.isArray(this._config?.sections)
+        ? this._config.sections
+        : allSections.filter((key) => !legacyHidden.includes(key));
       this._groups = {};
       // Native <select> dropdowns (the Android "empty dropdown" was a CSS
       // min-width collapse, not a WebView rendering bug). The group label is
@@ -1490,7 +1494,7 @@ h3{margin:0;font-size:15px}
       // renders the collapsed select empty when the selected option is
       // hidden).
       for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"]]) {
-        if (hide.includes(key)) continue;
+        if (!sections.includes(key)) continue;
         const grp = document.createElement("div"); grp.className = "grp hidden";
         const sel = document.createElement("select");
         const g = (this._groups[key] = { grp, sel, options: [], _sig: "", placeholder: label });
@@ -1692,6 +1696,9 @@ button[disabled]{opacity:.35;cursor:default}
       const next = { ...this._config };
       if (value === undefined) delete next[key];
       else next[key] = value;
+      this._replace(next);
+    }
+    _replace(next) {
       this._config = next;
       this.dispatchEvent(new CustomEvent("config-changed", {
         detail: { config: next }, bubbles: true, composed: true,
@@ -1777,9 +1784,13 @@ icon_height: 40</pre>
   class VideocallCardEditor extends VideocallEditorBase {
     _render() {
       if (!this._root) this._root = this.attachShadow({ mode: "open" });
-      const hidden = new Set(this._config?.hide_roster_sections || []);
+      const allSections = ["persons", "areas", "devices"];
+      const legacyHidden = new Set(this._config?.hide_roster_sections || []);
+      const visible = new Set(Array.isArray(this._config?.sections)
+        ? this._config.sections
+        : allSections.filter((key) => !legacyHidden.has(key)));
       const roster = [["persons", "People"], ["areas", "Areas"], ["devices", "Devices"]]
-        .map(([key, label]) => `<label class="check"><input data-roster="${key}" type="checkbox"${hidden.has(key) ? "" : " checked"}>${label}</label>`)
+        .map(([key, label]) => `<label class="check"><input data-roster="${key}" type="checkbox"${visible.has(key) ? " checked" : ""}>${label}</label>`)
         .join("");
       this._root.innerHTML = `${this._style()}<div class="editor">
 <fieldset><legend>Visible roster sections</legend>${roster}</fieldset>
@@ -1787,10 +1798,17 @@ ${this._mediaHtml()}
 </div>`;
       this._root.querySelectorAll("[data-roster]").forEach((el) => {
         el.onchange = () => {
-          const nextHidden = new Set(this._config?.hide_roster_sections || []);
-          if (el.checked) nextHidden.delete(el.dataset.roster);
-          else nextHidden.add(el.dataset.roster);
-          this._change("hide_roster_sections", nextHidden.size ? [...nextHidden] : undefined);
+          const nextVisible = new Set(Array.isArray(this._config?.sections)
+            ? this._config.sections
+            : allSections.filter((key) => !legacyHidden.has(key)));
+          if (el.checked) nextVisible.add(el.dataset.roster);
+          else nextVisible.delete(el.dataset.roster);
+          const next = {
+            ...this._config,
+            sections: allSections.filter((key) => nextVisible.has(key)),
+          };
+          delete next.hide_roster_sections;
+          this._replace(next);
         };
       });
       this._wireMedia();
