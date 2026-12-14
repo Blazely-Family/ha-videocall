@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -16,7 +16,7 @@ from .const import (
     SIGNAL_ENDPOINT_UPDATE,
     SIGNAL_NEW_ENDPOINT,
 )
-from .models import CallState, Endpoint
+from .models import Endpoint
 
 
 async def async_setup_entry(
@@ -43,11 +43,15 @@ async def async_setup_entry(
 
 
 class EndpointCallStateSensor(SensorEntity):
+    """idle | calling | ringing | in_call (SPEC §8). A phone's app also shows
+    ringing while a call's push to that phone is unanswered, app closed or not."""
+
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_name = "Call state"
-    _attr_options = ["idle", "ringing", "in_call"]
-    _attr_device_class = "enum"
+    _attr_translation_key = "call_state"
+    _attr_options = ["idle", "calling", "ringing", "in_call"]
+    _attr_device_class = SensorDeviceClass.ENUM
 
     def __init__(self, hass: HomeAssistant, endpoint: Endpoint) -> None:
         self.hass = hass
@@ -69,12 +73,7 @@ class EndpointCallStateSensor(SensorEntity):
     def native_value(self) -> str:
         data = self.hass.data[DOMAIN]
         ep = data.endpoints.get(self._client_id)
-        if not ep or not ep.call_id:
-            return "idle"
-        call = data.calls.get(ep.call_id)
-        if call and call.state is CallState.RINGING:
-            return "ringing"
-        return "in_call"
+        return data.calls.endpoint_state(ep) if ep else "idle"
 
 
 class LastCallSensor(SensorEntity):

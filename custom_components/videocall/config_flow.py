@@ -13,6 +13,9 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
@@ -20,6 +23,7 @@ from .const import (
     OPT_TURN_HOST,
     OPT_TURN_LAN_HOST,
     OPT_TURN_STUN,
+    OPT_TURN_TLS,
     OPT_TURN_USERNAME,
     DEFAULT_ALLOW_DROP_IN,
     DEFAULT_ANSWER_DASHBOARD,
@@ -29,6 +33,7 @@ from .const import (
     DEFAULT_RING_TIMEOUT,
     DEFAULT_SHOW_LOCAL_PREVIEW,
     DEFAULT_TURN_STUN,
+    DEFAULT_TURN_TLS,
     DEFAULT_VIDEO_BITRATE,
     DEFAULT_VIDEO_CODEC,
     DEFAULT_VIDEO_HEIGHT,
@@ -110,6 +115,9 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_settings(self, user_input=None):
         if user_input is not None:
+            # the credential is never pre-filled, so blank = keep the stored one
+            if not user_input.get(OPT_TURN_CREDENTIAL):
+                user_input.pop(OPT_TURN_CREDENTIAL, None)
             return self._save(user_input)
 
         opts = self.config_entry.options
@@ -120,8 +128,15 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
                 # (emptying turn_host disables TURN; default= would re-save it).
                 _prefill(OPT_TURN_HOST, opts): str,
                 _prefill(OPT_TURN_USERNAME, opts): str,
-                _prefill(OPT_TURN_CREDENTIAL, opts): str,
+                # secret: masked input, not echoed back into the form
+                vol.Optional(OPT_TURN_CREDENTIAL): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
                 _prefill(OPT_TURN_LAN_HOST, opts): str,
+                vol.Optional(
+                    OPT_TURN_TLS,
+                    default=opts.get(OPT_TURN_TLS, DEFAULT_TURN_TLS),
+                ): bool,
                 # coturn (and most self-hosted TURN) answers STUN on the same
                 # port — one checkbox instead of hand-writing stun: JSON.
                 vol.Optional(
@@ -243,18 +258,25 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
                 else:
                     if not isinstance(parsed, expected):
                         errors[key] = "invalid_json"
+                    # secrets live only in the masked Settings field — this box
+                    # is echoed back in plain text every time it's opened.
+                    elif expected is list and any(
+                        isinstance(s, dict) and "credential" in s for s in parsed
+                    ):
+                        errors[key] = "credential_in_json"
             if not errors:
                 return self._save(user_input)
 
         # on an error re-render, keep the just-typed (invalid) values so the typo
         # is fixable in place; on first render pre-fill from saved options.
         src = user_input if user_input is not None else self.config_entry.options
+        multiline = TextSelector(TextSelectorConfig(multiline=True))
         schema = vol.Schema(
             {
                 # raw RTCIceServer[] override. Blank → default STUN (or the
                 # "Use TURN for STUN" checkbox) + your TURN; [] → no defaults.
-                _prefill(OPT_ICE_SERVERS, src): str,
-                _prefill(OPT_PERSON_NOTIFY_MAP, src, "{}"): str,
+                _prefill(OPT_ICE_SERVERS, src): multiline,
+                _prefill(OPT_PERSON_NOTIFY_MAP, src, "{}"): multiline,
             }
         )
         return self.async_show_form(

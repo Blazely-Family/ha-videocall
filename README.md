@@ -57,8 +57,8 @@ Or manually add the custom repository:
 
 ### Manual Installation
 
-1. Download the [latest release](https://github.com/markfrancisonly/ha-videocall/releases)
-2. Copy the contents into `custom_components/ha-videocall/` inside your HA config directory
+1. Download `videocall.zip` from the [latest release](https://github.com/markfrancisonly/ha-videocall/releases)
+2. Extract it into `custom_components/videocall/` inside your HA config directory
 3. Restart Home Assistant
 
 ---
@@ -171,11 +171,13 @@ STUN alone. Configure it in *Video Call → Configure → Settings*:
 | TURN server | `turn.example.com` or `203.0.113.5:3478` |
 | TURN username / credential | from your TURN server |
 | TURN LAN address (optional) | `192.168.1.50` — on-network clients skip NAT hairpin |
+| TURN over TLS | tick when the server is behind a TLS terminator (e.g. `turn.example.com:443`); uses `turns:` on TCP, default port 5349 |
 
 A ready-to-run [coturn](https://github.com/coturn/coturn) example is in
 [`examples/coturn/`](examples/coturn/) — one container plus two router
 port-forwards. Advanced users can add raw `RTCIceServer` JSON as well; the
-simple fields and the JSON are merged.
+simple fields and the JSON are merged. Credentials are not accepted in the
+JSON — the TURN credential field is the only place a secret is stored.
 
 ## Mobile companion notes
 

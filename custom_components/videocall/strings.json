@@ -29,13 +29,16 @@
           "turn_username": "TURN username",
           "turn_credential": "TURN credential",
           "turn_lan_host": "TURN LAN address (optional — lets on-network clients skip NAT hairpin)",
+          "turn_tls": "TURN over TLS (turns:)",
           "turn_stun": "Use my TURN server for STUN too",
           "ring_timeout": "Ring timeout (seconds)",
           "allow_drop_in": "Enable drop-in",
           "answer_dashboard": "Dashboard path for mobile Answer deep link"
         },
         "data_description": {
-          "turn_stun": "Adds stun: entries for your TURN host(s) so you don't need the Advanced ICE JSON. coturn and most self-hosted TURN servers answer STUN on the same port."
+          "turn_credential": "Leave blank to keep the saved credential.",
+          "turn_stun": "Adds stun: entries for your TURN host(s) so you don't need the Advanced ICE JSON. coturn and most self-hosted TURN servers answer STUN on the same port.",
+          "turn_tls": "Connect with turns: on TCP (port defaults to 5349) instead of plain turn: on UDP+TCP. Use this when your TURN server sits behind a TLS terminator, e.g. on port 443. The LAN address stays plain turn:."
         }
       },
       "media": {
@@ -69,16 +72,30 @@
           "person_notify_map": "Manual person → notify services map (JSON)"
         },
         "data_description": {
-          "ice_servers": "Override the ICE server list. Blank = default STUN (or your \"Use my TURN server for STUN\" setting) plus your TURN. Enter [] for no default ICE servers. Always merged with your TURN settings."
+          "ice_servers": "Override the ICE server list. Blank = default STUN (or your \"Use my TURN server for STUN\" setting) plus your TURN. Enter [] for no default ICE servers. Always merged with your TURN settings. Credentials are not allowed here; use the TURN credential field in Settings."
         }
       }
     },
     "error": {
       "invalid_json": "Not valid JSON",
-      "bitrate_too_low": "Use 0 for browser-managed bitrate, or at least 0.1 Mbps"
+      "bitrate_too_low": "Use 0 for browser-managed bitrate, or at least 0.1 Mbps",
+      "credential_in_json": "Don't put a TURN credential in the JSON; use the TURN credential field in Settings."
     },
     "abort": {
       "pruned": "Removed {count} offline endpoint(s). Online devices were not touched."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "call_state": {
+        "name": "Call state",
+        "state": {
+          "idle": "Idle",
+          "calling": "Calling",
+          "ringing": "Ringing",
+          "in_call": "In call"
+        }
+      }
     }
   }
 }
