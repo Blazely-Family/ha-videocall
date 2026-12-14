@@ -13,6 +13,7 @@ OPT_TURN_USERNAME = "turn_username"
 OPT_TURN_CREDENTIAL = "turn_credential"
 OPT_TURN_LAN_HOST = "turn_lan_host"      # optional LAN address for on-network clients
 OPT_TURN_STUN = "turn_stun"              # also derive stun: entries from the TURN host(s)
+OPT_TURN_TLS = "turn_tls"                # turns: (TLS over TCP) instead of plain turn: udp+tcp
 # Advanced: raw RTCIceServer[] JSON (merged with the TURN fields above).
 OPT_ICE_SERVERS = "ice_servers"          # JSON string, RTCIceServer[]
 OPT_RING_TIMEOUT = "ring_timeout"        # seconds
@@ -32,6 +33,7 @@ OPT_LOCAL_PREVIEW_POSITION = "local_preview_position"
 
 DEFAULT_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"}]'
 DEFAULT_TURN_STUN = False
+DEFAULT_TURN_TLS = False
 DEFAULT_RING_TIMEOUT = 30
 DEFAULT_ALLOW_DROP_IN = True
 DEFAULT_ANSWER_DASHBOARD = "/lovelace"
@@ -74,6 +76,14 @@ EVT_CANDIDATE = "candidate"
 EVT_HANGUP = "hangup"
 EVT_ROSTER = "roster"
 
+# --- doorbell / go2rtc intercom (SPEC.md §14) --------------------------------
+# A doorbell is a callable target whose media peer is a go2rtc stream (with a
+# mic backchannel), NOT another browser. The call lifecycle (ring/accept/
+# timeout/hangup/push/overlay) is fully reused; only the media path differs —
+# the answering client negotiates WebRTC directly with go2rtc.
+SVC_RING = "ring"                    # videocall.ring service (doorbell → target)
+DOORBELL_KIND = "doorbell"           # caller_info["kind"] marker for clients
+
 # --- HA bus events (automation surface) --------------------------------------
 BUS_EVT_INCOMING = "videocall_incoming"
 BUS_EVT_ANSWERED = "videocall_answered"
@@ -81,8 +91,9 @@ BUS_EVT_ENDED = "videocall_ended"
 
 # --- mobile push --------------------------------------------------------------
 NOTIF_TAG_PREFIX = "vcall-"                  # tag = vcall-<call_id>
-DECLINE_ACTION_PREFIX = "VCALL_DECLINE_"     # action = VCALL_DECLINE_<call_id>
+DECLINE_ACTION_PREFIX = "VCALL_DECLINE_"     # VCALL_DECLINE_<call_id>|<notify_service>
 NOTIF_CHANNEL = "Video Call"
+MISSED_CHANNEL = "Missed call"               # Android: its own, quiet channel
 DEEP_LINK_PARAM = "vcall_answer"
 
 # --- limits (SPEC.md §11) -----------------------------------------------------
