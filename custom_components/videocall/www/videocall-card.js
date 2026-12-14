@@ -32,7 +32,7 @@
   } catch {}
 
   if (window.__VCALL_VENDOR__) return; // idempotent under double resource load
-  const VERSION = "0.14.10";
+  const VERSION = "0.14.11";
   window.__VCALL_VENDOR__ = { version: VERSION };
 
   const LS_CLIENT_ID = "vcall:client_id";
@@ -148,6 +148,42 @@
       if (uaKind() === "companion-ios" && measured && vh > vw) transforms.push(`scale(${vh / vw})`);
       video.style.transform = transforms.join(" ");
     },
+  };
+
+  // --------------------------------------------------------------------------
+  // DoorTargets (fork node): turns the roster card's `doors:` list into picker
+  // options, so a go2rtc doorbell can be called from the intercom card.
+  //   in:  config.doors = [{name, webrtc_url, stream, talk_stream?, token?,
+  //        full_duplex?, camera_entity?}], hass (for the poster still)
+  //   out: [{key, label, plainLabel, callable, dropInOk: false, doorbell}]
+  //        where doorbell is the descriptor core.callDoorbell() takes
+  // Entries missing webrtc_url or stream are skipped.
+  // --------------------------------------------------------------------------
+  const doorOptionsFromConfig = (config, hass) => {
+    const doors = Array.isArray(config?.doors) ? config.doors : [];
+    return doors
+      .filter((d) => d && d.webrtc_url && d.stream)
+      .map((d, i) => {
+        const name = String(d.name || "Door");
+        const cam = d.camera_entity && hass?.states?.[d.camera_entity];
+        return {
+          key: `door:${i}:${d.stream}`,
+          label: `🔔 ${name}`,
+          plainLabel: name,
+          callable: true,
+          dropInOk: false,
+          doorbell: {
+            id: name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "door",
+            name,
+            webrtc_url: d.webrtc_url,
+            stream: d.stream,
+            talk_stream: d.talk_stream,
+            token: d.token,
+            full_duplex: d.full_duplex === true,
+            poster: cam?.attributes?.entity_picture || "",
+          },
+        };
+      });
   };
 
   const fixedDropInPolicyFromConfig = (config) => {
@@ -515,6 +551,84 @@
       try { this.stream.getTracks().forEach((t) => t.stop()); } catch {}
     }
   }
+
+  // --------------------------------------------------------------------------
+  // HoldToTalk (fork node): makes a button a reliable press-and-hold control
+  // on touch screens. A long press on Android/iOS browsers otherwise starts a
+  // text selection or context menu, which cancels the pointer and cuts the mic.
+  //   in:  button, { isActive() -> bool (is hold mode on right now?),
+  //        start(), stop() }
+  //   out: start() on press, stop() on release / cancel / lost capture /
+  //        page hidden; selection, callout and context menu blocked on the
+  //        button. Returns nothing; listeners live as long as the button.
+  // --------------------------------------------------------------------------
+  const HoldToTalk = {
+    bind(button, { isActive, start, stop }) {
+      Object.assign(button.style, {
+        userSelect: "none", webkitUserSelect: "none",
+        webkitTouchCallout: "none", touchAction: "none",
+      });
+      let held = false;
+      const press = (e) => {
+        if (!isActive()) return;
+        e.preventDefault();
+        try { button.setPointerCapture(e.pointerId); } catch {}
+        held = true;
+        start();
+      };
+      const release = (e) => {
+        if (!held) return;
+        e?.preventDefault?.();
+        try { if (e?.pointerId != null) button.releasePointerCapture(e.pointerId); } catch {}
+        held = false;
+        stop();
+      };
+      const block = (e) => { if (isActive()) e.preventDefault(); };
+      button.addEventListener("pointerdown", press);
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+      button.addEventListener("lostpointercapture", release);
+      button.addEventListener("contextmenu", block);
+      button.addEventListener("selectstart", block);
+      button.addEventListener("touchstart", block, { passive: false });
+      document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
+    },
+  };
+
+  // --------------------------------------------------------------------------
+  // RingPreview (fork node): live, silent door video behind the ring screen,
+  // so you can see who is there before answering.
+  //   in:  video element, session (ringing_in; only doorbell rings preview),
+  //        iceServers
+  //   out: a handle { stop() }; the video shows the poster at once, then the
+  //        live receive-only go2rtc stream (no mic, muted). Non-doorbell
+  //        rings get a no-op handle and the video stays hidden.
+  // Stopped when the ring screen goes away (answer, decline, timeout), so it
+  // never overlaps the real two-way connection for long.
+  // --------------------------------------------------------------------------
+  const RingPreview = {
+    start(video, session, iceServers) {
+      const doorbell = session?.isDoorbell && session.doorbell;
+      if (!doorbell || !doorbell.webrtc_url || !doorbell.stream) {
+        video.classList.add("hidden");
+        return { stop() {} };
+      }
+      video.muted = true;
+      video.poster = doorbell.poster || "";
+      video.classList.remove("hidden");
+      const view = new Go2rtcView(doorbell, iceServers);
+      view.onstream = (s) => { if (video.srcObject !== s) video.srcObject = s; video.play?.().catch(() => {}); };
+      try { view.connect(); } catch (e) { console.warn("[videocall] ring preview", e); }
+      return {
+        stop() {
+          view.close();
+          video.srcObject = null;
+          video.poster = "";
+          video.classList.add("hidden");
+        },
+      };
+    },
+  };
 
   // ==========================================================================
   // CallSession — one WebRTC call, client-side FSM (SPEC §5.3/§5.4)
@@ -1643,10 +1757,18 @@ video{background:#000;border-radius:12px}
 :host(.mini) .bg{display:none}
 :host(.mini) .bar,:host(.mini) .dur,:host(.mini) #localbox{display:none!important}
 :host(.mini) #remote{object-fit:cover}
+/* ring screen live door preview (RingPreview node): the door fills the
+   screen behind the caller name and answer buttons */
+#rprev{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:0;z-index:0}
+#ring>:not(#rprev){position:relative;z-index:1;text-shadow:0 2px 8px rgba(0,0,0,.8)}
+#ring .btns{margin-top:auto;margin-bottom:calc(40px + env(safe-area-inset-bottom,0px))}
+#ring.withprev{justify-content:flex-start;padding-top:calc(24px + env(safe-area-inset-top,0px));box-sizing:border-box}
+#ring:not(.withprev) .btns{margin-top:16px;margin-bottom:0}
 .hidden{display:none!important}
 </style>
 <div class="bg"></div>
 <div class="panel" id="ring">
+  <video id="rprev" class="hidden" autoplay playsinline muted disablepictureinpicture></video>
   <div class="caller" id="rcaller">…</div>
   <div class="sub" id="rsub">Incoming video call</div>
   <div class="btns">
@@ -1685,27 +1807,14 @@ video{background:#000;border-radius:12px}
       $("ocancel").onclick = () => this._session?.cancel();
       $("hang").onclick = () => this._session?.hangup();
       // mic button: a plain mute TOGGLE normally; a push-to-talk HOLD for a
-      // half-duplex doorbell (pointer capture keeps transmitting if the finger
-      // slides off the button; release/cancel stops).
+      // half-duplex doorbell (HoldToTalk node: touch-safe press and hold).
       const micBtn = $("mic");
       micBtn.onclick = () => { const s = this._session; if (s && !s.pushToTalk) s.toggleMic(); };
-      const talkOn = (e) => {
-        const s = this._session;
-        if (!s?.pushToTalk) return;
-        e.preventDefault();
-        try { micBtn.setPointerCapture(e.pointerId); } catch {}
-        s.setTalk(true);
-      };
-      const talkOff = (e) => {
-        const s = this._session;
-        if (!s?.pushToTalk) return;
-        e.preventDefault();
-        try { micBtn.releasePointerCapture(e.pointerId); } catch {}
-        s.setTalk(false);
-      };
-      micBtn.addEventListener("pointerdown", talkOn);
-      micBtn.addEventListener("pointerup", talkOff);
-      micBtn.addEventListener("pointercancel", talkOff);
+      HoldToTalk.bind(micBtn, {
+        isActive: () => !!this._session?.pushToTalk,
+        start: () => this._session?.setTalk(true),
+        stop: () => this._session?.setTalk(false),
+      });
       $("cam").onclick = () => this._session?.toggleCam();
       // self-view PiP: a clean TAP flips the camera (poor-man's reverse cam);
       // a DRAG moves the window. Movement past a small slop = drag (suppress the
@@ -1819,6 +1928,8 @@ video{background:#000;border-radius:12px}
 
     _showPanel(which) {
       const $ = (id) => this.shadowRoot.getElementById(id);
+      // leaving the ring screen ends its live door preview (RingPreview)
+      if (which !== "ring" && this._ringPreview) { this._ringPreview.stop(); this._ringPreview = null; }
       for (const p of ["ring", "out", "toastp"]) $(p).classList.toggle("hidden", p !== which);
       $("callui").style.display = which === "callui" ? "block" : "none";
       if (which) this.setAttribute("open", ""); else this.removeAttribute("open");
@@ -1866,6 +1977,8 @@ video{background:#000;border-radius:12px}
       $("rsub").textContent = session.isDoorbell
         ? "🔔 At the door" : `Incoming ${session.media} call`;
       this._showPanel("ring");
+      this._ringPreview = RingPreview.start($("rprev"), session, window.VideoCallCore?.iceServers);
+      $("ring").classList.toggle("withprev", !$("rprev").classList.contains("hidden"));
       this._startTone();
     }
 
@@ -2322,7 +2435,7 @@ h3{margin:0;font-size:15px}
       const allSections = ["persons", "areas", "devices"];
       const hiddenSections = this._config?.hide_roster_sections || [];
       const sections = Array.isArray(this._config?.sections)
-        ? this._config.sections
+        ? [...this._config.sections]
         : allSections.filter((key) => !hiddenSections.includes(key));
       this._groups = {};
       // Native <select> dropdowns (the Android "empty dropdown" was a CSS
@@ -2330,7 +2443,9 @@ h3{margin:0;font-size:15px}
       // the placeholder option — disabled+selected, NOT hidden (Android
       // renders the collapsed select empty when the selected option is
       // hidden).
-      for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"]]) {
+      // fork: a "Door" group appears whenever the card has a `doors:` list
+      if (Array.isArray(this._config?.doors) && this._config.doors.length) sections.push("doors");
+      for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"], ["doors", "Door"]]) {
         if (!sections.includes(key)) continue;
         const grp = document.createElement("div"); grp.className = "grp hidden";
         const sel = document.createElement("select");
@@ -2347,6 +2462,11 @@ h3{margin:0;font-size:15px}
           b.onclick = () => {
             const o = selected();
             if (!o) return;
+            if (o.doorbell) { // fork: door targets open the go2rtc intercom
+              window.VideoCallCore.callDoorbell(o.doorbell, media)
+                .catch((e) => this._status("Call failed: " + (e?.message || e)));
+              return;
+            }
             window.VideoCallCore.invite(
               o.target, media, dropIn, o.plainLabel,
               videoOverridesFromConfig(this._config),
@@ -2400,7 +2520,8 @@ h3{margin:0;font-size:15px}
       const busy = !!(core.session && core.session.state !== "ended");
       const o = g.selected?.(); // null while the placeholder is showing
       g.bVideo.disabled = g.bAudio.disabled = busy || !o?.callable;
-      g.bDrop.classList.toggle("hidden", core.options.allow_drop_in !== true);
+      // doors (fork) never auto-answer: no drop-in button for them
+      g.bDrop.classList.toggle("hidden", core.options.allow_drop_in !== true || key === "doors");
       g.bDrop.disabled = busy || !o?.callable || !o?.dropInOk;
     }
 
@@ -2411,6 +2532,7 @@ h3{margin:0;font-size:15px}
       this._setGroupOptions("persons", opts.persons);
       this._setGroupOptions("areas", opts.areas);
       this._setGroupOptions("devices", opts.devices);
+      this._setGroupOptions("doors", doorOptionsFromConfig(this._config, this._hass));
 
       const any = Object.values(this._groups).some((g) => g.options.length);
       this.shadowRoot.getElementById("empty").classList.toggle("hidden", any);
