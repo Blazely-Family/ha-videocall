@@ -122,6 +122,22 @@ type: custom:videocall-button   # no target = tap opens a picker
 name: "Call…"
 ```
 
+### Doors in the roster card
+
+A roster card can also list go2rtc doorbells, so the intercom can call a door
+directly. Each entry takes the same fields as the doorbell card; entries
+without `webrtc_url` and `stream` are ignored. A **Door** group appears in the
+picker, and its video or audio button opens the two-way intercom (no drop-in).
+
+```yaml
+type: custom:videocall-card
+doors:
+  - name: Front Door
+    webrtc_url: https://go2rtc.example.com
+    stream: front_door
+    camera_entity: camera.front_door   # optional: still frame while connecting
+```
+
 ### Video settings
 
 The integration defaults are configured in **Settings → Devices & services →

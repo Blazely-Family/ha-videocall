@@ -150,6 +150,42 @@
     },
   };
 
+  // --------------------------------------------------------------------------
+  // DoorTargets (fork node): turns the roster card's `doors:` list into picker
+  // options, so a go2rtc doorbell can be called from the intercom card.
+  //   in:  config.doors = [{name, webrtc_url, stream, talk_stream?, token?,
+  //        full_duplex?, camera_entity?}], hass (for the poster still)
+  //   out: [{key, label, plainLabel, callable, dropInOk: false, doorbell}]
+  //        where doorbell is the descriptor core.callDoorbell() takes
+  // Entries missing webrtc_url or stream are skipped.
+  // --------------------------------------------------------------------------
+  const doorOptionsFromConfig = (config, hass) => {
+    const doors = Array.isArray(config?.doors) ? config.doors : [];
+    return doors
+      .filter((d) => d && d.webrtc_url && d.stream)
+      .map((d, i) => {
+        const name = String(d.name || "Door");
+        const cam = d.camera_entity && hass?.states?.[d.camera_entity];
+        return {
+          key: `door:${i}:${d.stream}`,
+          label: `🔔 ${name}`,
+          plainLabel: name,
+          callable: true,
+          dropInOk: false,
+          doorbell: {
+            id: name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "door",
+            name,
+            webrtc_url: d.webrtc_url,
+            stream: d.stream,
+            talk_stream: d.talk_stream,
+            token: d.token,
+            full_duplex: d.full_duplex === true,
+            poster: cam?.attributes?.entity_picture || "",
+          },
+        };
+      });
+  };
+
   const fixedDropInPolicyFromConfig = (config) => {
     if (!Object.prototype.hasOwnProperty.call(config || {}, "drop_in_allow")) {
       return { fixed: false };
@@ -2322,7 +2358,7 @@ h3{margin:0;font-size:15px}
       const allSections = ["persons", "areas", "devices"];
       const hiddenSections = this._config?.hide_roster_sections || [];
       const sections = Array.isArray(this._config?.sections)
-        ? this._config.sections
+        ? [...this._config.sections]
         : allSections.filter((key) => !hiddenSections.includes(key));
       this._groups = {};
       // Native <select> dropdowns (the Android "empty dropdown" was a CSS
@@ -2330,7 +2366,9 @@ h3{margin:0;font-size:15px}
       // the placeholder option — disabled+selected, NOT hidden (Android
       // renders the collapsed select empty when the selected option is
       // hidden).
-      for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"]]) {
+      // fork: a "Door" group appears whenever the card has a `doors:` list
+      if (Array.isArray(this._config?.doors) && this._config.doors.length) sections.push("doors");
+      for (const [key, label] of [["persons", "Person"], ["areas", "Area"], ["devices", "Device"], ["doors", "Door"]]) {
         if (!sections.includes(key)) continue;
         const grp = document.createElement("div"); grp.className = "grp hidden";
         const sel = document.createElement("select");
@@ -2347,6 +2385,11 @@ h3{margin:0;font-size:15px}
           b.onclick = () => {
             const o = selected();
             if (!o) return;
+            if (o.doorbell) { // fork: door targets open the go2rtc intercom
+              window.VideoCallCore.callDoorbell(o.doorbell, media)
+                .catch((e) => this._status("Call failed: " + (e?.message || e)));
+              return;
+            }
             window.VideoCallCore.invite(
               o.target, media, dropIn, o.plainLabel,
               videoOverridesFromConfig(this._config),
@@ -2400,7 +2443,8 @@ h3{margin:0;font-size:15px}
       const busy = !!(core.session && core.session.state !== "ended");
       const o = g.selected?.(); // null while the placeholder is showing
       g.bVideo.disabled = g.bAudio.disabled = busy || !o?.callable;
-      g.bDrop.classList.toggle("hidden", core.options.allow_drop_in !== true);
+      // doors (fork) never auto-answer: no drop-in button for them
+      g.bDrop.classList.toggle("hidden", core.options.allow_drop_in !== true || key === "doors");
       g.bDrop.disabled = busy || !o?.callable || !o?.dropInOk;
     }
 
@@ -2411,6 +2455,7 @@ h3{margin:0;font-size:15px}
       this._setGroupOptions("persons", opts.persons);
       this._setGroupOptions("areas", opts.areas);
       this._setGroupOptions("devices", opts.devices);
+      this._setGroupOptions("doors", doorOptionsFromConfig(this._config, this._hass));
 
       const any = Object.values(this._groups).some((g) => g.options.length);
       this.shadowRoot.getElementById("empty").classList.toggle("hidden", any);
