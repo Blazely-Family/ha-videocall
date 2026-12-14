@@ -552,6 +552,49 @@
     }
   }
 
+  // --------------------------------------------------------------------------
+  // HoldToTalk (fork node): makes a button a reliable press-and-hold control
+  // on touch screens. A long press on Android/iOS browsers otherwise starts a
+  // text selection or context menu, which cancels the pointer and cuts the mic.
+  //   in:  button, { isActive() -> bool (is hold mode on right now?),
+  //        start(), stop() }
+  //   out: start() on press, stop() on release / cancel / lost capture /
+  //        page hidden; selection, callout and context menu blocked on the
+  //        button. Returns nothing; listeners live as long as the button.
+  // --------------------------------------------------------------------------
+  const HoldToTalk = {
+    bind(button, { isActive, start, stop }) {
+      Object.assign(button.style, {
+        userSelect: "none", webkitUserSelect: "none",
+        webkitTouchCallout: "none", touchAction: "none",
+      });
+      let held = false;
+      const press = (e) => {
+        if (!isActive()) return;
+        e.preventDefault();
+        try { button.setPointerCapture(e.pointerId); } catch {}
+        held = true;
+        start();
+      };
+      const release = (e) => {
+        if (!held) return;
+        e?.preventDefault?.();
+        try { if (e?.pointerId != null) button.releasePointerCapture(e.pointerId); } catch {}
+        held = false;
+        stop();
+      };
+      const block = (e) => { if (isActive()) e.preventDefault(); };
+      button.addEventListener("pointerdown", press);
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+      button.addEventListener("lostpointercapture", release);
+      button.addEventListener("contextmenu", block);
+      button.addEventListener("selectstart", block);
+      button.addEventListener("touchstart", block, { passive: false });
+      document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
+    },
+  };
+
   // ==========================================================================
   // CallSession — one WebRTC call, client-side FSM (SPEC §5.3/§5.4)
   // states: ringing_in | ringing_out | connecting | active | ended
@@ -1721,27 +1764,14 @@ video{background:#000;border-radius:12px}
       $("ocancel").onclick = () => this._session?.cancel();
       $("hang").onclick = () => this._session?.hangup();
       // mic button: a plain mute TOGGLE normally; a push-to-talk HOLD for a
-      // half-duplex doorbell (pointer capture keeps transmitting if the finger
-      // slides off the button; release/cancel stops).
+      // half-duplex doorbell (HoldToTalk node: touch-safe press and hold).
       const micBtn = $("mic");
       micBtn.onclick = () => { const s = this._session; if (s && !s.pushToTalk) s.toggleMic(); };
-      const talkOn = (e) => {
-        const s = this._session;
-        if (!s?.pushToTalk) return;
-        e.preventDefault();
-        try { micBtn.setPointerCapture(e.pointerId); } catch {}
-        s.setTalk(true);
-      };
-      const talkOff = (e) => {
-        const s = this._session;
-        if (!s?.pushToTalk) return;
-        e.preventDefault();
-        try { micBtn.releasePointerCapture(e.pointerId); } catch {}
-        s.setTalk(false);
-      };
-      micBtn.addEventListener("pointerdown", talkOn);
-      micBtn.addEventListener("pointerup", talkOff);
-      micBtn.addEventListener("pointercancel", talkOff);
+      HoldToTalk.bind(micBtn, {
+        isActive: () => !!this._session?.pushToTalk,
+        start: () => this._session?.setTalk(true),
+        stop: () => this._session?.setTalk(false),
+      });
       $("cam").onclick = () => this._session?.toggleCam();
       // self-view PiP: a clean TAP flips the camera (poor-man's reverse cam);
       // a DRAG moves the window. Movement past a small slop = drag (suppress the
