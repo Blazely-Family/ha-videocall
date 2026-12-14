@@ -595,6 +595,41 @@
     },
   };
 
+  // --------------------------------------------------------------------------
+  // RingPreview (fork node): live, silent door video behind the ring screen,
+  // so you can see who is there before answering.
+  //   in:  video element, session (ringing_in; only doorbell rings preview),
+  //        iceServers
+  //   out: a handle { stop() }; the video shows the poster at once, then the
+  //        live receive-only go2rtc stream (no mic, muted). Non-doorbell
+  //        rings get a no-op handle and the video stays hidden.
+  // Stopped when the ring screen goes away (answer, decline, timeout), so it
+  // never overlaps the real two-way connection for long.
+  // --------------------------------------------------------------------------
+  const RingPreview = {
+    start(video, session, iceServers) {
+      const doorbell = session?.isDoorbell && session.doorbell;
+      if (!doorbell || !doorbell.webrtc_url || !doorbell.stream) {
+        video.classList.add("hidden");
+        return { stop() {} };
+      }
+      video.muted = true;
+      video.poster = doorbell.poster || "";
+      video.classList.remove("hidden");
+      const view = new Go2rtcView(doorbell, iceServers);
+      view.onstream = (s) => { if (video.srcObject !== s) video.srcObject = s; video.play?.().catch(() => {}); };
+      try { view.connect(); } catch (e) { console.warn("[videocall] ring preview", e); }
+      return {
+        stop() {
+          view.close();
+          video.srcObject = null;
+          video.poster = "";
+          video.classList.add("hidden");
+        },
+      };
+    },
+  };
+
   // ==========================================================================
   // CallSession — one WebRTC call, client-side FSM (SPEC §5.3/§5.4)
   // states: ringing_in | ringing_out | connecting | active | ended
@@ -1722,10 +1757,18 @@ video{background:#000;border-radius:12px}
 :host(.mini) .bg{display:none}
 :host(.mini) .bar,:host(.mini) .dur,:host(.mini) #localbox{display:none!important}
 :host(.mini) #remote{object-fit:cover}
+/* ring screen live door preview (RingPreview node): the door fills the
+   screen behind the caller name and answer buttons */
+#rprev{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:0;z-index:0}
+#ring>:not(#rprev){position:relative;z-index:1;text-shadow:0 2px 8px rgba(0,0,0,.8)}
+#ring .btns{margin-top:auto;margin-bottom:calc(40px + env(safe-area-inset-bottom,0px))}
+#ring.withprev{justify-content:flex-start;padding-top:calc(24px + env(safe-area-inset-top,0px));box-sizing:border-box}
+#ring:not(.withprev) .btns{margin-top:16px;margin-bottom:0}
 .hidden{display:none!important}
 </style>
 <div class="bg"></div>
 <div class="panel" id="ring">
+  <video id="rprev" class="hidden" autoplay playsinline muted disablepictureinpicture></video>
   <div class="caller" id="rcaller">…</div>
   <div class="sub" id="rsub">Incoming video call</div>
   <div class="btns">
@@ -1885,6 +1928,8 @@ video{background:#000;border-radius:12px}
 
     _showPanel(which) {
       const $ = (id) => this.shadowRoot.getElementById(id);
+      // leaving the ring screen ends its live door preview (RingPreview)
+      if (which !== "ring" && this._ringPreview) { this._ringPreview.stop(); this._ringPreview = null; }
       for (const p of ["ring", "out", "toastp"]) $(p).classList.toggle("hidden", p !== which);
       $("callui").style.display = which === "callui" ? "block" : "none";
       if (which) this.setAttribute("open", ""); else this.removeAttribute("open");
@@ -1932,6 +1977,8 @@ video{background:#000;border-radius:12px}
       $("rsub").textContent = session.isDoorbell
         ? "🔔 At the door" : `Incoming ${session.media} call`;
       this._showPanel("ring");
+      this._ringPreview = RingPreview.start($("rprev"), session, window.VideoCallCore?.iceServers);
+      $("ring").classList.toggle("withprev", !$("rprev").classList.contains("hidden"));
       this._startTone();
     }
 
