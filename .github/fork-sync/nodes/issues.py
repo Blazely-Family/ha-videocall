@@ -31,11 +31,20 @@ def sync_issue_title(upstream_tag):
 
 
 def open_sync_issues():
-    """All open issues this tool opened, as a list of (number, title)."""
+    """All open issues this tool opened, as a list of (number, title).
+
+    Returns an empty list if issues are switched off for the repo (forks
+    start that way), so a successful sync never fails over it. Opening an
+    issue on such a repo still fails loudly, which fails the run and makes
+    GitHub email about it instead.
+    """
     found = []
     page = 1
     while True:
-        batch = _api(f"repos/{_repo()}/issues?state=open&per_page=100&page={page}")
+        code, out = run(["gh", "api", f"repos/{_repo()}/issues?state=open&per_page=100&page={page}"], check=False)
+        if code != 0:
+            return found
+        batch = json.loads(out)
         found += [(i["number"], i["title"]) for i in batch
                   if "pull_request" not in i and i["title"].startswith(TITLE_PREFIX)]
         if len(batch) < 100:
