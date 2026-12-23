@@ -55,6 +55,9 @@ class Endpoint:
     # DEVICE-OWNED drop-in consent (SPEC §5.4a): None/[] = nobody;
     # bool = everyone/nobody; list = exclusively those callers
     drop_in_allow: bool | list | None = None
+    # caller preview (fork, SPEC §14a): device-owned, both off by default
+    preview_send: bool = False             # publish my camera while my call rings
+    preview_show: bool = False             # show a caller's camera while I ring
 
     # resolved server-side (device/area registries) — see __init__.py resolver
     device_id: str | None = None
@@ -126,6 +129,8 @@ class EndpointRegistry:
         existing.ua_hint = endpoint.ua_hint or existing.ua_hint
         existing.browser_hint = endpoint.browser_hint or existing.browser_hint
         existing.drop_in_allow = endpoint.drop_in_allow
+        existing.preview_send = endpoint.preview_send
+        existing.preview_show = endpoint.preview_show
         existing.name = endpoint.name or existing.name
         existing.browser_mod_id = endpoint.browser_mod_id or existing.browser_mod_id
         existing.user_id = endpoint.user_id

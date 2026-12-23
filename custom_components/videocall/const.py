@@ -30,6 +30,8 @@ OPT_MIRROR_LOCAL = "mirror_local"
 OPT_SHOW_LOCAL_PREVIEW = "show_local_preview"
 OPT_LOCAL_PREVIEW_ASPECT = "local_preview_aspect"
 OPT_LOCAL_PREVIEW_POSITION = "local_preview_position"
+# Caller preview (fork): base URL of a go2rtc the panels can reach; empty = off
+OPT_CALLER_PREVIEW_URL = "caller_preview_url"
 
 DEFAULT_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"}]'
 DEFAULT_TURN_STUN = False
@@ -45,6 +47,7 @@ DEFAULT_MIRROR_LOCAL = False
 DEFAULT_SHOW_LOCAL_PREVIEW = True
 DEFAULT_LOCAL_PREVIEW_ASPECT = "auto"
 DEFAULT_LOCAL_PREVIEW_POSITION = "bottom_right"
+DEFAULT_CALLER_PREVIEW_URL = ""
 VIDEO_CODECS = ("auto", "H264", "VP8", "VP9", "AV1")
 LOCAL_PREVIEW_ASPECTS = ("auto", "portrait", "landscape")
 LOCAL_PREVIEW_POSITIONS = (

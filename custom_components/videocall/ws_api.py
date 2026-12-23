@@ -51,6 +51,7 @@ from .const import (
     WS_ROSTER,
 )
 from .models import Call, CallState, EndReason, Endpoint, InvalidTransition, Phone
+from . import caller_preview
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -477,6 +478,9 @@ async def async_ring_doorbell(
             None, bool, [vol.All(str, vol.Length(max=255))]
         ),
         vol.Optional("drop_in_policy_fixed", default=False): bool,
+        # caller preview (fork, SPEC §14a): device-owned, both off by default
+        vol.Optional("preview_send", default=False): bool,
+        vol.Optional("preview_show", default=False): bool,
         vol.Optional("name"): vol.All(str, vol.Length(max=120)),
         vol.Optional("browser_mod_id"): vol.All(str, vol.Length(max=64)),
     }
@@ -517,6 +521,8 @@ async def ws_register(hass: HomeAssistant, connection, msg: dict) -> None:
             ua_hint=msg.get("ua_hint"),
             browser_hint=msg.get("browser_hint"),
             drop_in_allow=drop_in_allow,
+            preview_send=msg["preview_send"],
+            preview_show=msg["preview_show"],
             name=msg.get("name", ""),
             browser_mod_id=msg.get("browser_mod_id"),
             user_id=connection.user.id if connection.user else None,
@@ -682,6 +688,10 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
     )
     caller.call_id = call.call_id
     notify_services = list(call.phones)
+    # caller preview (SPEC §14a): only rung endpoints that want it get the
+    # stream, and the caller publishes only if at least one of them does
+    preview = caller_preview.preview_for_call(data, caller, call.media)
+    preview_shown = False
 
     for t in targets:
         t.call_id = call.call_id  # rung endpoints are busy-guarded while ringing
@@ -693,7 +703,9 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
             "target_type": target_type,
             # Per-endpoint consent: unconfigured devices never auto-answer.
             "drop_in": drop_in and data.drop_in_allowed(t, caller),
+            **_ring_preview(preview, t),
         })
+        preview_shown = preview_shown or bool(_ring_preview(preview, t))
 
     if call.phones:
         await _async_push_ring(hass, call, caller.info())
@@ -741,8 +753,17 @@ async def ws_invite(hass: HomeAssistant, connection, msg: dict) -> None:
             "ringing": sorted(call.ringing),
             "mobile_notified": notify_services,
             "video_profile": call.video_profile,
+            # set → the caller publishes its camera here until the ring ends
+            "preview": preview if preview_shown else None,
         },
     )
+
+
+def _ring_preview(preview: dict | None, target) -> dict:
+    """The ring's preview field for one rung endpoint ({} = none)."""
+    if preview and caller_preview.shows_preview(target):
+        return {"preview": preview}
+    return {}
 
 
 def _get_call_or_error(hass, connection, msg) -> Call | None:
