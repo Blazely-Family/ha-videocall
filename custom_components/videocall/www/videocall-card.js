@@ -32,7 +32,7 @@
   } catch {}
 
   if (window.__VCALL_VENDOR__) return; // idempotent under double resource load
-  const VERSION = "0.14.11";
+  const VERSION = "0.15.0";
   window.__VCALL_VENDOR__ = { version: VERSION };
 
   const LS_CLIENT_ID = "vcall:client_id";
@@ -497,7 +497,7 @@
   // recv 'webrtc/answer' → setRemoteDescription, 'webrtc/candidate' → addIce with
   // sdpMid '0'). Returns a handle; .close() ends signaling.
   const go2rtcNegotiate = (pc, doorbell) => {
-    const ws = new WebSocket(go2rtcWsUrl(doorbell));
+    const ws = new WebSocket(doorbell.ws_url || go2rtcWsUrl(doorbell));
     const handle = { ws, dead: false, close() { this.dead = true; try { ws.close(); } catch {} } };
     ws.addEventListener("open", async () => {
       if (handle.dead) return;
@@ -596,19 +596,19 @@
   };
 
   // --------------------------------------------------------------------------
-  // RingPreview (fork node): live, silent door video behind the ring screen,
-  // so you can see who is there before answering.
-  //   in:  video element, session (ringing_in; only doorbell rings preview),
-  //        iceServers
-  //   out: a handle { stop() }; the video shows the poster at once, then the
-  //        live receive-only go2rtc stream (no mic, muted). Non-doorbell
-  //        rings get a no-op handle and the video stays hidden.
+  // RingPreview (fork node): live, silent video behind the ring screen, so
+  // you can see who is there before answering: the door for a doorbell ring,
+  // the caller's camera for a call that carries a caller preview (§14a).
+  //   in:  video element, session (ringing_in), iceServers
+  //   out: a handle { stop() }; the video shows the poster at once (doorbell),
+  //        then the live receive-only go2rtc stream (no mic, muted). Rings
+  //        with neither get a no-op handle and the video stays hidden.
   // Stopped when the ring screen goes away (answer, decline, timeout), so it
   // never overlaps the real two-way connection for long.
   // --------------------------------------------------------------------------
   const RingPreview = {
     start(video, session, iceServers) {
-      const doorbell = session?.isDoorbell && session.doorbell;
+      const doorbell = (session?.isDoorbell && session.doorbell) || session?.preview;
       if (!doorbell || !doorbell.webrtc_url || !doorbell.stream) {
         video.classList.add("hidden");
         return { stop() {} };
@@ -630,12 +630,94 @@
     },
   };
 
+  // --------------------------------------------------------------------------
+  // PreviewPolicy (fork node): this device's caller-preview setting (§14a).
+  //   in:  card config `caller_preview`: "send_and_show" | "show" | "off"
+  //        (absent = this card has no opinion)
+  //   out: fromConfig() -> {send, show} | null; load()/save() keep the last
+  //        setting on the device, so it holds on views without the card.
+  // Both off unless a card on this device turns them on. A device that must
+  // never send its camera (a bedroom) uses "show"; the relay also refuses it.
+  // --------------------------------------------------------------------------
+  const PreviewPolicy = {
+    KEY: "vcall:caller_preview",
+    OFF: { send: false, show: false },
+    fromConfig(config) {
+      const v = config?.caller_preview;
+      if (v === "send_and_show") return { send: true, show: true };
+      if (v === "show") return { send: false, show: true };
+      if (v === "off") return { send: false, show: false };
+      return null;
+    },
+    load() {
+      try {
+        const v = JSON.parse(safeStorage.get(this.KEY) || "null");
+        if (v && typeof v.send === "boolean" && typeof v.show === "boolean") return v;
+      } catch {}
+      return { ...this.OFF };
+    },
+    save(policy) { safeStorage.set(this.KEY, JSON.stringify(policy)); },
+    same(a, b) { return !!a && !!b && a.send === b.send && a.show === b.show; },
+  };
+
+  // --------------------------------------------------------------------------
+  // CallerPreview (fork node): while OUR outgoing call rings, publish our
+  // camera (video only, small) to our stream on the go2rtc relay, so the
+  // ringing devices can see who's calling (§14a).
+  //   in:  preview = {webrtc_url, stream} from the invite result, iceServers
+  //   out: a handle { stop() } — stop() closes the stream and releases the
+  //        camera tracks. Safe to call at any point, also before the camera
+  //        has opened (a late camera is closed as soon as it arrives).
+  // No mic, ever. The call's own media is unchanged: on answer the session
+  // stops this first and opens its normal camera + mic.
+  // --------------------------------------------------------------------------
+  const CallerPreview = {
+    VIDEO: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 }, facingMode: { ideal: "user" } },
+    MAX_BITRATE: 800_000,
+    publishUrl(preview) {
+      let base = String(preview.webrtc_url || "").trim().replace(/\/+$/, "");
+      base = base.replace(/\/api\/(webrtc|ws)$/i, "");
+      return base.replace(/^http/i, "ws") + "/api/ws?dst=" + encodeURIComponent(preview.stream);
+    },
+    start(preview, iceServers) {
+      const h = { dead: false, stream: null, pc: null, g2r: null };
+      h.stop = () => {
+        h.dead = true;
+        try { h.g2r?.close(); } catch {}
+        try { h.pc?.close(); } catch {}
+        try { h.stream?.getTracks().forEach((t) => t.stop()); } catch {}
+        h.g2r = h.pc = h.stream = null;
+      };
+      (async () => {
+        try {
+          await CameraCoord.claim();
+          const stream = await navigator.mediaDevices.getUserMedia({ video: this.VIDEO, audio: false });
+          if (h.dead) { stream.getTracks().forEach((t) => t.stop()); return; }
+          h.stream = stream;
+          const pc = new RTCPeerConnection({ iceServers: iceServers || [] });
+          h.pc = pc;
+          const track = stream.getVideoTracks()[0];
+          if (!track) return;
+          pc.addTransceiver(track, {
+            direction: "sendonly", streams: [stream],
+            sendEncodings: [{ maxBitrate: this.MAX_BITRATE }],
+          });
+          h.g2r = go2rtcNegotiate(pc, { ...preview, ws_url: this.publishUrl(preview) });
+        } catch (e) {
+          console.warn("[videocall] caller preview not sent", e);
+          if (!h.dead) h.stop();
+        }
+      })();
+      return h;
+    },
+  };
+
   // ==========================================================================
   // CallSession — one WebRTC call, client-side FSM (SPEC §5.3/§5.4)
   // states: ringing_in | ringing_out | connecting | active | ended
   // ==========================================================================
   class CallSession {
-    constructor(core, { callId, role, media, peer, videoProfile, localPreview, doorbell }) {
+    constructor(core, { callId, role, media, peer, videoProfile, localPreview, doorbell, preview }) {
       this.core = core;             // VideoCallCore (send/sig access)
       this.callId = callId;
       this.role = role;             // 'caller' | 'callee'
@@ -651,6 +733,9 @@
       // door's video+audio; there is NO SDP relay through HA. The descriptor
       // ({webrtc_url, stream, …}) arrives with the ring / accept result.
       this.doorbell = doorbell || null;
+      // caller preview (§14a): callee = where to watch the caller while ringing
+      this.preview = (role === "callee" && preview) || null;
+      this._callerPreview = null;   // caller = our publisher while ringing (CallerPreview)
       this.isDoorbell = !!doorbell || peer?.kind === "doorbell";
       // Half-duplex PUSH-TO-TALK is the doorbell default. A hands-free door
       // speaker+mic loops your voice back after go2rtc's delay, and browser AEC
@@ -1051,6 +1136,7 @@
     /** caller: server said an endpoint accepted → gUM, offer (SPEC §5.4 step 4) */
     async onAccepted(peerInfo, videoProfile) {
       if (this.state !== "ringing_out") return;
+      this._stopCallerPreview();   // answered: the call opens its own camera + mic
       this.peer = peerInfo;
       if (videoProfile) this.videoProfile = this.core.resolveVideoProfile(videoProfile);
       this._setState("connecting");
@@ -1226,9 +1312,21 @@
     /** remote/server ended it (hangup/ring_cancel event) */
     onRemoteEnd(reason) { this._teardown(reason); }
 
+    /** caller preview (§14a): start publishing while our call rings */
+    _startCallerPreview(preview) {
+      if (this.role !== "caller" || this.state !== "ringing_out" || !preview) return;
+      this._stopCallerPreview();
+      this._callerPreview = CallerPreview.start(preview, this.core.iceServers);
+    }
+    _stopCallerPreview() {
+      try { this._callerPreview?.stop(); } catch {}
+      this._callerPreview = null;
+    }
+
     _teardown(reason) {
       if (this.state === "ended") return;
       this.endReason = reason;
+      this._stopCallerPreview();
       this._timers.forEach(clearTimeout); this._timers.clear();
       if (this._watchdog) { clearInterval(this._watchdog); this._watchdog = null; }
       try { this._g2r?.close(); } catch {}   // doorbell go2rtc WS signaling
@@ -1272,6 +1370,8 @@
       this._dropInCards = new Map();
       this._effectiveDropInAllow = null;
       this._registeredDropInSignature = undefined;
+      this.previewPolicy = PreviewPolicy.load();   // caller preview (§14a)
+      this._registeredPreview = null;
       // User-selected device consent: null/[] = nobody, bool=everyone/nobody,
       // list=user IDs. A fixed card policy or disabled master switch overrides it.
       this.dropInAllow = (() => {
@@ -1304,6 +1404,19 @@
     }
     resolveLocalPreview(overrides) {
       return normalizeLocalPreview(overrides, this.localPreviewDefaults);
+    }
+    /** caller preview (§14a): a card on this device set its policy. Saved on
+     *  the device; re-registers when it changed (after any call in progress). */
+    setPreviewPolicy(policy) {
+      if (!policy || PreviewPolicy.same(policy, this.previewPolicy)) return;
+      this.previewPolicy = { send: !!policy.send, show: !!policy.show };
+      PreviewPolicy.save(this.previewPolicy);
+      this._syncPreviewRegistration();
+    }
+    _syncPreviewRegistration() {
+      if (!this.registered || PreviewPolicy.same(this.previewPolicy, this._registeredPreview)) return;
+      if (this.session && this.session.state !== "ended") return; // _sessionEnded retries
+      this._register().catch(noop);
     }
     registerDropInCard(owner, policy) {
       this._dropInCards.set(owner, policy);
@@ -1406,6 +1519,7 @@
       this._unsub = null;
       const browserModId = safeStorage.get("browser_mod-browser-id") || undefined;
       const dropInAllow = this._effectiveDropInAllow;
+      const previewPolicy = { ...this.previewPolicy };
       const subscribe = () => this.conn.subscribeMessage(
         (evt) => this._onEvent(evt),
         {
@@ -1417,6 +1531,8 @@
           browser_mod_id: browserModId,
           drop_in_allow: dropInAllow,
           drop_in_policy_fixed: this.hasFixedDropInPolicy,
+          preview_send: !!previewPolicy.send,
+          preview_show: !!previewPolicy.show,
         },
         { resubscribe: false },
       );
@@ -1430,6 +1546,7 @@
         this._unsub = await subscribe();
       }
       this._registeredDropInSignature = JSON.stringify(dropInAllow);
+      this._registeredPreview = previewPolicy;
       // TODO(M1): capture the register RESULT (ice_servers/ring_timeout/
       // allow_drop_in) instead of relying on defaults — split
       // register/subscribe or read the command result from the collection.
@@ -1501,6 +1618,7 @@
             callId: evt.call_id, role: "callee", media: evt.media, peer: evt.caller,
             videoProfile: evt.video_profile,
             doorbell: evt.doorbell,   // set → answering connects to go2rtc (§14)
+            preview: evt.preview,     // set → ring screen shows the caller (§14a)
           });
           this._emit("session", this.session);
           if (evt.drop_in && uaKind() !== "companion-ios") {
@@ -1568,9 +1686,11 @@
         drop_in: !!dropIn,
         video_profile: videoOverrides || {},
       };
+      let inviteResult = null;
       try {
         try {
           const res = await this._send("videocall/invite", payload);
+          inviteResult = res;
           if (res?.video_profile) {
             this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
           }
@@ -1581,6 +1701,7 @@
           if (e?.code !== "not_registered") throw e;
           await this._register();
           const res = await this._send("videocall/invite", payload);
+          inviteResult = res;
           if (res?.video_profile) {
             this.session.videoProfile = this.resolveVideoProfile(res.video_profile);
           }
@@ -1589,6 +1710,7 @@
         this.session._teardown("invite failed: " + (e?.message || e?.code || e));
         throw e;
       }
+      if (inviteResult?.preview) this.session._startCallerPreview(inviteResult.preview);
       return this.session;
     }
 
@@ -1621,6 +1743,7 @@
         this._dropInRegisterPending = false;
         this._recomputeDropInPolicy();
       }
+      setTimeout(() => this._syncPreviewRegistration(), 0); // caller preview (§14a)
       // AUTO-REDIAL (once): Android endpoints waking from doze/Wi-Fi
       // power-save routinely fail the FIRST media path and succeed on the
       // next attempt — retry a failed caller-side call silently instead of
@@ -2238,6 +2361,8 @@ video{background:#000;border-radius:12px}
       window.VideoCallCore.registerDropInCard(
         this, this._fixedDropInPolicy || { fixed: false },
       );
+      // caller preview (§14a): this device's setting, if the card has one
+      window.VideoCallCore.setPreviewPolicy(PreviewPolicy.fromConfig(this._config));
     }
 
     _boot() {

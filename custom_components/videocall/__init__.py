@@ -36,6 +36,8 @@ from .const import (
     ENDED_CALL_LOG_SIZE,
     OPT_ALLOW_DROP_IN,
     OPT_ANSWER_DASHBOARD,
+    OPT_CALLER_PREVIEW_URL,
+    DEFAULT_CALLER_PREVIEW_URL,
     OPT_ICE_SERVERS,
     OPT_LOCAL_PREVIEW_ASPECT,
     OPT_LOCAL_PREVIEW_POSITION,
@@ -171,6 +173,13 @@ class VideocallData:
             "height": int(opts.get(OPT_VIDEO_HEIGHT, DEFAULT_VIDEO_HEIGHT)),
             "bitrate": int(opts.get(OPT_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE)),
         }
+
+    @property
+    def caller_preview_url(self) -> str:
+        return str(
+            self.entry.options.get(OPT_CALLER_PREVIEW_URL, DEFAULT_CALLER_PREVIEW_URL)
+            or ""
+        ).strip()
 
     @property
     def mirror_local(self) -> bool:

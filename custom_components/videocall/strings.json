@@ -33,12 +33,14 @@
           "turn_stun": "Use my TURN server for STUN too",
           "ring_timeout": "Ring timeout (seconds)",
           "allow_drop_in": "Enable drop-in",
-          "answer_dashboard": "Dashboard path for mobile Answer deep link"
+          "answer_dashboard": "Dashboard path for mobile Answer deep link",
+          "caller_preview_url": "Caller preview relay URL (optional)"
         },
         "data_description": {
           "turn_credential": "Leave blank to keep the saved credential.",
           "turn_stun": "Adds stun: entries for your TURN host(s) so you don't need the Advanced ICE JSON. coturn and most self-hosted TURN servers answer STUN on the same port.",
-          "turn_tls": "Connect with turns: on TCP (port defaults to 5349) instead of plain turn: on UDP+TCP. Use this when your TURN server sits behind a TLS terminator, e.g. on port 443. The LAN address stays plain turn:."
+          "turn_tls": "Connect with turns: on TCP (port defaults to 5349) instead of plain turn: on UDP+TCP. Use this when your TURN server sits behind a TLS terminator, e.g. on port 443. The LAN address stays plain turn:.",
+          "caller_preview_url": "Base URL of a go2rtc the panels can reach (its address and port). While a call rings, a caller whose card allows it publishes its camera there and ringing panels that allow it show it. Leave empty to turn caller preview off."
         }
       },
       "media": {

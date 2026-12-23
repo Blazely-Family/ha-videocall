@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     OPT_ALLOW_DROP_IN,
     OPT_ANSWER_DASHBOARD,
+    OPT_CALLER_PREVIEW_URL,
     OPT_ICE_SERVERS,
     OPT_LOCAL_PREVIEW_ASPECT,
     OPT_LOCAL_PREVIEW_POSITION,
@@ -152,6 +153,8 @@ class VideocallOptionsFlow(config_entries.OptionsFlow):
                     default=opts.get(OPT_ALLOW_DROP_IN, DEFAULT_ALLOW_DROP_IN),
                 ): bool,
                 _prefill(OPT_ANSWER_DASHBOARD, opts, DEFAULT_ANSWER_DASHBOARD): str,
+                # caller preview relay (fork): empty = feature off
+                _prefill(OPT_CALLER_PREVIEW_URL, opts): str,
             }
         )
         return self.async_show_form(step_id="settings", data_schema=schema)
