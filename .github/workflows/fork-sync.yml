@@ -1,0 +1,91 @@
+# Fork sync: keep this fork up to date with upstream releases.
+#
+# Daily, it looks for a new upstream release. If it merges cleanly and the
+# repo's build and checks pass, it pushes the merge and publishes a release,
+# which then shows up as an update in Home Assistant. If not, it opens an
+# issue instead and releases nothing. Logic lives in .github/fork-sync/
+# (pipeline.py = wiring, nodes/ = one job per file, config.json = settings).
+#
+# Two jobs on purpose: "prepare" runs upstream code (npm, tests) with a
+# read-only token; "publish" has write access but runs no upstream code.
+name: Fork sync
+
+on:
+  schedule:
+    # 19:17 UTC = 6:17 AM Hobart in summer (AEDT), 5:17 AM in winter (AEST).
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Prepare only; don't push, tag, release or open issues"
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-sync
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      action: ${{ steps.pipeline.outputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - id: pipeline
+        name: Find, merge, build and check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK_SYNC_OUT: ${{ runner.temp }}/fork-sync
+        run: python .github/fork-sync/pipeline.py prepare
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fork-sync
+          path: ${{ runner.temp }}/fork-sync
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fork-sync
+          path: ${{ runner.temp }}/fork-sync
+
+      - name: Push, release, or open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK_SYNC_OUT: ${{ runner.temp }}/fork-sync
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: python .github/fork-sync/pipeline.py publish

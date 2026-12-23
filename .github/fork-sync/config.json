@@ -1,0 +1,22 @@
+{
+  "upstream_repo": "markfrancisonly/ha-videocall",
+  "branch": "master",
+  "version_format": "{upstream}.{n}",
+  "version_files": [
+    {
+      "path": "custom_components/videocall/manifest.json",
+      "pattern": "\"version\":\\s*\"([^\"]+)\""
+    }
+  ],
+  "generated_files": [],
+  "checks": [
+    "python -m compileall -q custom_components"
+  ],
+  "release": {
+    "mode": "dispatch_workflow",
+    "workflow": "release.yml"
+  },
+  "notify": [
+    "taz-personal"
+  ]
+}
